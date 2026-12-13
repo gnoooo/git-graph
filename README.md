@@ -16,6 +16,19 @@ This fork rounds the widget's cells like GitHub's own graph, stops the bottom ro
 - Resizable: a wider widget shows more weeks, a taller one gets bigger cells
 - Hourly updates, and a tap opens the app
 
+**Overview widget**
+
+A second, larger widget for a global view: the contribution graph on top, and below
+it a list you scroll vertically, grouped into sections:
+
+- review requests waiting on you
+- your open pull requests, with their CI and review state
+- issues assigned to you and open issues on your repositories
+- your unread notifications, when the token has the `notifications` scope
+
+Each row opens on GitHub. The list refreshes every 30 minutes, or with the button in
+its corner.
+
 **App**
 
 - Current and longest streak
@@ -145,7 +158,8 @@ flutter build apk --release --android-skip-build-dependency-validation
    and `notifications` too if you want your GitHub notifications on the phone
 2. Open GitGraph, enter your username and paste the token
 3. Tap **Save & Fetch Contributions**
-4. Long-press your home screen, open **Widgets**, find **GitGraph** and drag it out
+4. Long-press your home screen, open **Widgets**, find **GitGraph** and drag out
+   **GitGraph Widget**, **GitGraph Overview**, or both
 5. Resize it until it looks right
 6. Optionally, pick what you want under **GitHub Notifications** in the app: Inbox, Stars, Forks, Followers
 

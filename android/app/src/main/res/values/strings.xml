@@ -3,4 +3,9 @@
     <string name="app_name">GitGraph</string>
     <string name="widget_name">GitGraph Widget</string>
     <string name="widget_description">Display your GitHub contribution graph on your home screen</string>
+    <string name="overview_widget_name">GitGraph Overview</string>
+    <string name="overview_widget_description">Your contribution graph, with your pull requests, review requests, issues and notifications below</string>
+    <string name="overview_title">GitHub</string>
+    <string name="overview_refresh">Refresh</string>
+    <string name="overview_loading">Loading…</string>
 </resources>

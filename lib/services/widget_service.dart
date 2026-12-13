@@ -10,6 +10,19 @@ class WidgetService {
   static const String _widgetColorThemeKey = 'widget_color_theme';
   static const String appGroupId = 'com.github.contributions.widget';
   static const String androidWidgetName = 'GitHubContributionsWidget';
+  static const String overviewWidgetName = 'OverviewWidget';
+  static const String _androidPackage = 'com.github.contributions.github_contributions_widget';
+
+  /// Redraws both home screen widgets: the classic graph and the overview
+  static Future<void> _refreshWidgets() async {
+    for (final name in [androidWidgetName, overviewWidgetName]) {
+      await HomeWidget.updateWidget(
+        name: name,
+        androidName: name,
+        qualifiedAndroidName: '$_androidPackage.$name',
+      );
+    }
+  }
 
   /// Update the home screen widget with latest contribution data
   static Future<void> updateWidget() async {
@@ -21,21 +34,13 @@ class WidgetService {
       await _saveWidgetData(data);
       
       // Update the widget
-      await HomeWidget.updateWidget(
-        name: androidWidgetName,
-        androidName: androidWidgetName,
-        qualifiedAndroidName: 'com.github.contributions.github_contributions_widget.$androidWidgetName',
-      );
+      await _refreshWidgets();
     } catch (e) {
       // Try to use cached data
       final cachedData = await GitHubService.getCachedData();
       if (cachedData != null) {
         await _saveWidgetData(cachedData);
-        await HomeWidget.updateWidget(
-          name: androidWidgetName,
-          androidName: androidWidgetName,
-          qualifiedAndroidName: 'com.github.contributions.github_contributions_widget.$androidWidgetName',
-        );
+        await _refreshWidgets();
       }
     }
   }
@@ -97,11 +102,7 @@ class WidgetService {
     final cachedData = await GitHubService.getCachedData();
     if (cachedData != null) {
       await _saveWidgetData(cachedData);
-      await HomeWidget.updateWidget(
-        name: androidWidgetName,
-        androidName: androidWidgetName,
-        qualifiedAndroidName: 'com.github.contributions.github_contributions_widget.$androidWidgetName',
-      );
+      await _refreshWidgets();
     }
   }
 }

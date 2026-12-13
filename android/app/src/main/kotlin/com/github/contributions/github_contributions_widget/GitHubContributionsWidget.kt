@@ -109,6 +109,136 @@ class GitHubContributionsWidget : AppWidgetProvider() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
             return MATERIAL_YOU_COLOR_RES.map { context.getColor(it) }.toIntArray()
         }
+
+        /**
+         * Draws the contribution graph into [gridId], sized to fit [availableWidth] x
+         * [availableHeight] pixels, and tints [containerId] for the Material You theme.
+         * Shared by this widget and the overview widget.
+         */
+        fun renderGraph(
+            context: Context,
+            views: RemoteViews,
+            containerId: Int,
+            gridId: Int,
+            availableWidth: Int,
+            availableHeight: Int
+        ) {
+            val resources = context.resources
+            // Select the largest cell size whose 7 rows fit the height. Sizes are measured
+            // in pixels, rounded the same way the layout rounds them, so the bottom row
+            // is never clipped
+            val cellSizes = CELL_SIZES.map { (layoutId, size, margin) ->
+                layoutId to resources.getDimensionPixelSize(size) + 2 * resources.getDimensionPixelSize(margin)
+            }
+            val (cellLayoutId, cellSizeWithMargin) = cellSizes.firstOrNull { 7 * it.second <= availableHeight }
+                ?: cellSizes.last()
+        
+            // Calculate weeks based on width and cell size
+            val weeksToShow = (availableWidth / cellSizeWithMargin).coerceIn(3, 52)
+        
+            Log.d(TAG, "Graph area: ${availableWidth}x${availableHeight}px, cellSize: ${cellSizeWithMargin}px, showing $weeksToShow weeks")
+        
+            // Load contribution data
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        
+            var widgetDataJson: String? = null
+            for (key in WIDGET_DATA_KEYS) {
+                widgetDataJson = prefs.getString(key, null)
+                if (widgetDataJson != null) break
+            }
+        
+            // Clear existing grid
+            views.removeAllViews(gridId)
+        
+            if (widgetDataJson != null) {
+                try {
+                    val widgetData = JSONObject(widgetDataJson)
+                    val weeksArray = widgetData.getJSONArray("weeks")
+                
+                    // Get color theme from widget data or SharedPreferences
+                    val colorTheme = if (widgetData.has("colorTheme")) {
+                        widgetData.getInt("colorTheme")
+                    } else {
+                        // Fallback: try to read from SharedPreferences directly
+                        prefs.getInt("flutter.widget_color_theme", prefs.getInt("widget_color_theme", 0))
+                    }
+                    val levelColors = getColorsForTheme(colorTheme)
+                    val materialYou = colorTheme == THEME_MATERIAL_YOU
+                
+                    // Launchers reuse the existing views on update, so clear the tint when
+                    // switching away from Material You
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (materialYou) {
+                            views.setColorStateList(containerId, "setBackgroundTintList", MATERIAL_YOU_BACKGROUND_RES)
+                        } else {
+                            views.setColorStateList(containerId, "setBackgroundTintList", null as ColorStateList?)
+                        }
+                    }
+                
+                    Log.d(TAG, "Total weeks in data: ${weeksArray.length()}, colorTheme: $colorTheme")
+                
+                    // Show as many weeks as will fit, with most recent on the RIGHT (GitHub style)
+                    val actualWeeks = minOf(weeksToShow, weeksArray.length())
+                    val startIndex = maxOf(0, weeksArray.length() - actualWeeks)
+                
+                    Log.d(TAG, "Showing weeks from index $startIndex to ${weeksArray.length() - 1}")
+                
+                    // Iterate from oldest to newest (left to right) - GitHub style
+                    // So the rightmost column is the most recent week
+                    for (i in startIndex until weeksArray.length()) {
+                        val weekArray = weeksArray.getJSONArray(i)
+                        val weekLayout = RemoteViews(context.packageName, R.layout.widget_week_column)
+                    
+                        val daysInWeek = weekArray.length()
+                    
+                        // For incomplete weeks (like the current week), we need to determine
+                        // where to place the cells. GitHub API returns days starting from Sunday.
+                        // If a week has fewer than 7 days, it could be:
+                        // - First week of the year (starts mid-week)
+                        // - Current week (ends mid-week)
+                    
+                        // For the LAST week (current week), days should be at the TOP
+                        // because they represent the beginning of the week (Sunday onwards)
+                        // For the FIRST week, days might start mid-week
+                    
+                        // Always add 7 cells per column for consistent layout
+                        // Fill with actual data where available, empty cells otherwise
+                        for (j in 0 until 7) {
+                            val level = if (j < daysInWeek) {
+                                weekArray.getInt(j)
+                            } else {
+                                -1 // Placeholder for days that don't exist yet (future days in current week)
+                            }
+                        
+                            val cellView = RemoteViews(context.packageName, cellLayoutId)
+                        
+                            if (level >= 0) {
+                                // Actual contribution day - tint the rounded cell shape
+                                // (setBackgroundColor would replace it with a sharp square)
+                                val levelIndex = level.coerceIn(0, 4)
+                                if (materialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    cellView.setColor(R.id.cell_view, "setColorFilter", MATERIAL_YOU_COLOR_RES[levelIndex])
+                                } else {
+                                    cellView.setInt(R.id.cell_view, "setColorFilter", levelColors[levelIndex])
+                                }
+                            } else {
+                                // Future day - hide it but keep its space
+                                cellView.setViewVisibility(R.id.cell_view, View.INVISIBLE)
+                            }
+                        
+                            weekLayout.addView(R.id.week_column, cellView)
+                        }
+                    
+                        views.addView(gridId, weekLayout)
+                    }
+                
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error parsing data", e)
+                }
+            } else {
+                Log.d(TAG, "No widget data found")
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -183,120 +313,7 @@ class GitHubContributionsWidget : AppWidgetProvider() {
         val availableWidth = (minWidth * density).toInt() - padding
         val availableHeight = (minHeight * density).toInt() - padding
         
-        // Select the largest cell size whose 7 rows fit the height. Sizes are measured
-        // in pixels, rounded the same way the layout rounds them, so the bottom row
-        // is never clipped
-        val cellSizes = CELL_SIZES.map { (layoutId, size, margin) ->
-            layoutId to resources.getDimensionPixelSize(size) + 2 * resources.getDimensionPixelSize(margin)
-        }
-        val (cellLayoutId, cellSizeWithMargin) = cellSizes.firstOrNull { 7 * it.second <= availableHeight }
-            ?: cellSizes.last()
-        
-        // Calculate weeks based on width and cell size
-        val weeksToShow = (availableWidth / cellSizeWithMargin).coerceIn(3, 52)
-        
-        Log.d(TAG, "Widget size: ${minWidth}x${minHeight}, cellSize: ${cellSizeWithMargin}px, showing $weeksToShow weeks")
-        
-        // Load contribution data
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        
-        var widgetDataJson: String? = null
-        for (key in WIDGET_DATA_KEYS) {
-            widgetDataJson = prefs.getString(key, null)
-            if (widgetDataJson != null) break
-        }
-        
-        // Clear existing grid
-        views.removeAllViews(R.id.contribution_grid)
-        
-        if (widgetDataJson != null) {
-            try {
-                val widgetData = JSONObject(widgetDataJson)
-                val weeksArray = widgetData.getJSONArray("weeks")
-                
-                // Get color theme from widget data or SharedPreferences
-                val colorTheme = if (widgetData.has("colorTheme")) {
-                    widgetData.getInt("colorTheme")
-                } else {
-                    // Fallback: try to read from SharedPreferences directly
-                    prefs.getInt("flutter.widget_color_theme", prefs.getInt("widget_color_theme", 0))
-                }
-                val levelColors = getColorsForTheme(colorTheme)
-                val materialYou = colorTheme == THEME_MATERIAL_YOU
-                
-                // Launchers reuse the existing views on update, so clear the tint when
-                // switching away from Material You
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    if (materialYou) {
-                        views.setColorStateList(R.id.widget_container, "setBackgroundTintList", MATERIAL_YOU_BACKGROUND_RES)
-                    } else {
-                        views.setColorStateList(R.id.widget_container, "setBackgroundTintList", null as ColorStateList?)
-                    }
-                }
-                
-                Log.d(TAG, "Total weeks in data: ${weeksArray.length()}, colorTheme: $colorTheme")
-                
-                // Show as many weeks as will fit, with most recent on the RIGHT (GitHub style)
-                val actualWeeks = minOf(weeksToShow, weeksArray.length())
-                val startIndex = maxOf(0, weeksArray.length() - actualWeeks)
-                
-                Log.d(TAG, "Showing weeks from index $startIndex to ${weeksArray.length() - 1}")
-                
-                // Iterate from oldest to newest (left to right) - GitHub style
-                // So the rightmost column is the most recent week
-                for (i in startIndex until weeksArray.length()) {
-                    val weekArray = weeksArray.getJSONArray(i)
-                    val weekLayout = RemoteViews(context.packageName, R.layout.widget_week_column)
-                    
-                    val daysInWeek = weekArray.length()
-                    
-                    // For incomplete weeks (like the current week), we need to determine
-                    // where to place the cells. GitHub API returns days starting from Sunday.
-                    // If a week has fewer than 7 days, it could be:
-                    // - First week of the year (starts mid-week)
-                    // - Current week (ends mid-week)
-                    
-                    // For the LAST week (current week), days should be at the TOP
-                    // because they represent the beginning of the week (Sunday onwards)
-                    // For the FIRST week, days might start mid-week
-                    
-                    // Always add 7 cells per column for consistent layout
-                    // Fill with actual data where available, empty cells otherwise
-                    for (j in 0 until 7) {
-                        val level = if (j < daysInWeek) {
-                            weekArray.getInt(j)
-                        } else {
-                            -1 // Placeholder for days that don't exist yet (future days in current week)
-                        }
-                        
-                        val cellView = RemoteViews(context.packageName, cellLayoutId)
-                        
-                        if (level >= 0) {
-                            // Actual contribution day - tint the rounded cell shape
-                            // (setBackgroundColor would replace it with a sharp square)
-                            val levelIndex = level.coerceIn(0, 4)
-                            if (materialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                cellView.setColor(R.id.cell_view, "setColorFilter", MATERIAL_YOU_COLOR_RES[levelIndex])
-                            } else {
-                                cellView.setInt(R.id.cell_view, "setColorFilter", levelColors[levelIndex])
-                            }
-                        } else {
-                            // Future day - hide it but keep its space
-                            cellView.setViewVisibility(R.id.cell_view, View.INVISIBLE)
-                        }
-                        
-                        weekLayout.addView(R.id.week_column, cellView)
-                    }
-                    
-                    views.addView(R.id.contribution_grid, weekLayout)
-                }
-                
-            } catch (e: Exception) {
-                Log.e(TAG, "Error parsing data", e)
-            }
-        } else {
-            Log.d(TAG, "No widget data found")
-        }
+        renderGraph(context, views, R.id.widget_container, R.id.contribution_grid, availableWidth, availableHeight)
         
         appWidgetManager.updateAppWidget(appWidgetId, views)
     }

@@ -49,6 +49,22 @@
                 android:resource="@xml/github_contributions_widget_info"/>
         </receiver>
         
+        <!-- Overview widget: graph plus a scrolling list of PRs, reviews, issues and notifications -->
+        <receiver
+            android:name=".OverviewWidget"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/overview_widget_info"/>
+        </receiver>
+        <service
+            android:name=".OverviewListService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false"/>
+        
         <!-- Boot Receiver for Widget Updates -->
         <receiver
             android:name=".BootReceiver"
