@@ -24,7 +24,7 @@ class NotificationService {
   static Future<void> initialize() async {
     // Initialize timezone
     tz.initializeTimeZones();
-    String timeZoneName = await FlutterTimezone.getLocalTimezone();
+    String timeZoneName = (await FlutterTimezone.getLocalTimezone()).identifier;
     
     // Handle legacy timezone names
     if (timeZoneName == 'Asia/Calcutta') {
