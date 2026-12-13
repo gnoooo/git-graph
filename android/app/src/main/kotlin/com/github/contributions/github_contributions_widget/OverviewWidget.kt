@@ -548,6 +548,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                   nodes {
                     name url pushedAt isArchived isPrivate isFork stargazerCount
                     primaryLanguage { name color }
+                    defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
                     openIssues: issues(states: OPEN) { totalCount }
                     openPullRequests: pullRequests(states: OPEN) { totalCount }
                     issues(states: OPEN, first: 5, orderBy: {field: UPDATED_AT, direction: DESC}) {
@@ -681,6 +682,16 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         nodes(viewer.optJSONObject("repositories"))
             .filter { !it.optBoolean("isArchived") }
             .map { repo ->
+                val language = repo.optJSONObject("primaryLanguage")
+                val ci = repo.optJSONObject("defaultBranchRef")?.optJSONObject("target")
+                    ?.optJSONObject("statusCheckRollup")?.optString("state")
+                // The CI of the default branch: a word after a colored dot
+                val ciStatus = when (ci) {
+                    "SUCCESS" -> "Passing" to GREEN
+                    "FAILURE", "ERROR" -> "Failing" to RED
+                    "PENDING", "EXPECTED" -> "Running" to YELLOW
+                    else -> null
+                }
                 val prs = repo.optJSONObject("openPullRequests")?.optInt("totalCount") ?: 0
                 val issues = repo.optJSONObject("openIssues")?.optInt("totalCount") ?: 0
                 val detail = listOfNotNull(
@@ -692,10 +703,10 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                     age(repo.optString("pushedAt"))?.let { "pushed $it ago" }
                 ).joinToString(" · ")
                 // The language, in its GitHub color
-                val language = repo.optJSONObject("primaryLanguage")
                 val color = language?.optString("color")
                     ?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: GREY
                 item(repo.optString("name"), detail, language?.optString("name") ?: "", color, repo.optString("url"))
+                    .apply { ciStatus?.let { (word, ciColor) -> put("ci", word).put("ciColor", ciColor) } }
             }
 
     private fun pullRequestItem(pr: JSONObject, showAuthor: Boolean, reviewRequested: Boolean = false): JSONObject {
@@ -826,11 +837,21 @@ class OverviewListService : RemoteViewsService() {
             val views = RemoteViews(context.packageName, R.layout.overview_item)
             val row = rows.getOrNull(position) ?: return views
             views.setTextViewText(R.id.item_title, row.optString("title"))
-            views.setTextViewText(R.id.item_detail, row.optString("detail"))
+            views.setTextViewText(R.id.item_detail, detailText(row))
             views.setTextViewText(R.id.item_status, row.optString("status"))
             views.setTextColor(R.id.item_status, row.optInt("color", Color.GRAY))
             views.setOnClickFillInIntent(R.id.item_row, Intent().setData(Uri.parse(row.optString("url"))))
             return views
+        }
+
+        /** The detail line, ended by the CI's colored dot and word when there is one. */
+        private fun detailText(row: JSONObject): CharSequence {
+            val ci = row.optString("ci").takeIf { it.isNotEmpty() } ?: return row.optString("detail")
+            val text = SpannableStringBuilder(row.optString("detail")).append(" · ")
+            val start = text.length
+            text.append("● ").append(ci)
+            text.setSpan(ForegroundColorSpan(row.optInt("ciColor", Color.GRAY)), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            return text
         }
 
         override fun getLoadingView(): RemoteViews? = null
