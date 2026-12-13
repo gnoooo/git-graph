@@ -48,22 +48,21 @@ import java.util.concurrent.TimeUnit
 class OverviewWidget : AppWidgetProvider() {
 
     /**
-     * A tab: its id (also the worker's section id), label and view in the tab row.
-     * Its page index is the ordinal. GRAPH has no list.
+     * A tab: its id (also the worker's section id) and label. Its page index is the
+     * ordinal; its place in the tab row is set in the app. GRAPH has no list.
      */
     enum class Tab(
         val id: String,
         val label: String,
-        val tabViewId: Int,
         val enabledByDefault: Boolean
     ) {
-        GRAPH("graph", "Graph", R.id.tab_graph, false),
+        GRAPH("graph", "Graph", false),
         // Pull requests waiting on the user; the id predates the name
-        REVIEWS("reviews", "Incoming", R.id.tab_reviews, true),
-        PRS("prs", "PRs", R.id.tab_prs, true),
-        ISSUES("issues", "Issues", R.id.tab_issues, true),
-        NOTIFICATIONS("notifications", "Notifs", R.id.tab_notifications, true),
-        REPOS("repos", "Repos", R.id.tab_repos, false);
+        REVIEWS("reviews", "Incoming", true),
+        PRS("prs", "PRs", true),
+        ISSUES("issues", "Issues", true),
+        NOTIFICATIONS("notifications", "Notifs", true),
+        REPOS("repos", "Repos", false);
 
         // Set in the app's "Overview widget" card, through Flutter's shared_preferences
         val prefsKey get() = "flutter.overview_tab_$id"
@@ -100,6 +99,13 @@ class OverviewWidget : AppWidgetProvider() {
 
         // The page shown when no tab is turned on, after the tabs' pages
         private const val NO_TABS_PAGE = 6
+        private const val ORDER_KEY = "flutter.overview_tab_order"
+
+        // The tab row's slots, filled with the tabs turned on, in the app's order
+        private val TAB_SLOTS = listOf(
+            R.id.tab_slot_0, R.id.tab_slot_1, R.id.tab_slot_2,
+            R.id.tab_slot_3, R.id.tab_slot_4, R.id.tab_slot_5
+        )
 
         // Refresh when the widget is shown with data older than this
         private const val STALE_AFTER_MS = 15 * 60 * 1000L
@@ -149,7 +155,9 @@ class OverviewWidget : AppWidgetProvider() {
         /** The tabs turned on in the app, in display order. */
         fun enabledTabs(context: Context): List<Tab> {
             val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
-            return Tab.values().filter { prefs.getBoolean(it.prefsKey, it.enabledByDefault) }
+            // The order set in the app ("graph,reviews,..."), then any tab it doesn't name
+            val saved = prefs.getString(ORDER_KEY, null)?.split(",")?.mapNotNull { Tab.byId(it) } ?: emptyList()
+            return (saved + Tab.values()).distinct().filter { prefs.getBoolean(it.prefsKey, it.enabledByDefault) }
         }
 
         /** The widget's selected tab, or the first one turned on (null if none is). */
@@ -216,21 +224,22 @@ class OverviewWidget : AppWidgetProvider() {
             val tabs = enabledTabs(context)
             val selected = selectedTab(context, appWidgetId)
 
-            for (tab in Tab.values()) {
-                if (tab !in tabs) {
-                    views.setViewVisibility(tab.tabViewId, View.GONE)
-                    continue
+            TAB_SLOTS.forEachIndexed { slot, slotId ->
+                val tab = tabs.getOrNull(slot)
+                if (tab == null) {
+                    views.setViewVisibility(slotId, View.GONE)
+                    return@forEachIndexed
                 }
-                views.setViewVisibility(tab.tabViewId, View.VISIBLE)
-                views.setTextViewText(tab.tabViewId, tabLabel(context, tab, stored))
+                views.setViewVisibility(slotId, View.VISIBLE)
+                views.setTextViewText(slotId, tabLabel(context, tab, stored))
                 val active = tab == selected
-                views.setTextColor(tab.tabViewId, if (active) ACTIVE_TEXT else INACTIVE_TEXT)
-                views.setInt(tab.tabViewId, "setBackgroundResource", if (active) R.drawable.overview_tab_active else 0)
+                views.setTextColor(slotId, if (active) ACTIVE_TEXT else INACTIVE_TEXT)
+                views.setInt(slotId, "setBackgroundResource", if (active) R.drawable.overview_tab_active else 0)
                 views.setOnClickPendingIntent(
-                    tab.tabViewId,
+                    slotId,
                     PendingIntent.getBroadcast(
                         context,
-                        appWidgetId * 10 + tab.ordinal,
+                        appWidgetId * 10 + slot,
                         Intent(context, OverviewWidget::class.java)
                             .setAction(ACTION_SELECT_TAB)
                             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
@@ -244,7 +253,7 @@ class OverviewWidget : AppWidgetProvider() {
             val shown = if (previous == null || selected == null || selected == previous) {
                 // A redraw: keep the set shown, nothing slides
                 PAGE_SETS.getOrElse(prefs.getInt("set_$appWidgetId", 0)) { FORWARD }
-            } else if (selected.ordinal < previous.ordinal) BACK else FORWARD
+            } else if (tabs.indexOf(selected) < tabs.indexOf(previous)) BACK else FORWARD
             prefs.edit().putInt("set_$appWidgetId", PAGE_SETS.indexOf(shown)).apply()
 
             for (pages in PAGE_SETS) {

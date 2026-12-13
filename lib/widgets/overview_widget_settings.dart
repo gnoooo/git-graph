@@ -31,7 +31,11 @@ const overviewTabs = [
   OverviewTab('repos', 'Repositories', 'Your repositories, most recently pushed first', Icons.book_outlined, false),
 ];
 
-/// Card that picks the tabs of the overview widget
+/// The tabs' order in the widget, as "graph,reviews,...". Read by
+/// OverviewWidget.kt as "flutter.overview_tab_order".
+const overviewTabOrderKey = 'overview_tab_order';
+
+/// Card that picks and orders the tabs of the overview widget
 class OverviewWidgetSettingsCard extends StatefulWidget {
   const OverviewWidgetSettingsCard({super.key});
 
@@ -41,6 +45,7 @@ class OverviewWidgetSettingsCard extends StatefulWidget {
 
 class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard> {
   final Map<String, bool> _enabled = {};
+  List<OverviewTab> _order = List.of(overviewTabs);
   bool _isLoading = true;
 
   @override
@@ -54,6 +59,13 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
     for (final tab in overviewTabs) {
       _enabled[tab.id] = prefs.getBool(tab.prefsKey) ?? tab.enabledByDefault;
     }
+    // The saved order, then any tab it doesn't name
+    final saved = (prefs.getString(overviewTabOrderKey) ?? '').split(',');
+    final byId = {for (final tab in overviewTabs) tab.id: tab};
+    _order = [
+      ...saved.map((id) => byId[id]).whereType<OverviewTab>(),
+      ...overviewTabs.where((tab) => !saved.contains(tab.id)),
+    ];
     if (mounted) setState(() => _isLoading = false);
   }
 
@@ -62,6 +74,18 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
     setState(() => _enabled[tab.id] = value);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(tab.prefsKey, value);
+    await WidgetService.refreshOverviewWidget();
+  }
+
+  Future<void> _reorder(int oldIndex, int newIndex) async {
+    HapticFeedback.lightImpact();
+    setState(() {
+      // The list reports the index before removing the moved tab
+      if (newIndex > oldIndex) newIndex--;
+      _order.insert(newIndex, _order.removeAt(oldIndex));
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(overviewTabOrderKey, _order.map((tab) => tab.id).join(','));
     await WidgetService.refreshOverviewWidget();
   }
 
@@ -94,8 +118,9 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
             ),
             const SizedBox(height: 8),
             const Text(
-              'Pick the tabs of the GitGraph Overview widget. Tap a tab on the '
-              'widget to switch to it; its list scrolls.',
+              'Pick the tabs of the GitGraph Overview widget, and drag them by '
+              'the handle to order them. Tap a tab on the widget to switch to it; '
+              'its list scrolls.',
               style: TextStyle(color: Color(0xFF8b949e), fontSize: 13),
             ),
             const SizedBox(height: 16),
@@ -109,13 +134,26 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: const Color(0xFF30363d)),
                 ),
-                child: Column(
+                child: ReorderableListView(
+                  shrinkWrap: true,
+                  // The page scrolls, not this list
+                  physics: const NeverScrollableScrollPhysics(),
+                  buildDefaultDragHandles: false,
+                  onReorder: _reorder,
+                  // The dragged row keeps the card's look
+                  proxyDecorator: (child, index, animation) => Material(
+                    color: const Color(0xFF30363d),
+                    borderRadius: BorderRadius.circular(8),
+                    elevation: 4,
+                    child: child,
+                  ),
                   children: [
-                    for (final tab in overviewTabs) ...[
-                      if (tab != overviewTabs.first)
-                        const Divider(color: Color(0xFF30363d), height: 8),
-                      _buildRow(tab),
-                    ],
+                    for (final (index, tab) in _order.indexed)
+                      Padding(
+                        key: ValueKey(tab.id),
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: _buildRow(tab, index),
+                      ),
                   ],
                 ),
               ),
@@ -125,10 +163,17 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
     );
   }
 
-  Widget _buildRow(OverviewTab tab) {
+  Widget _buildRow(OverviewTab tab, int index) {
     final enabled = _enabled[tab.id] ?? tab.enabledByDefault;
     return Row(
       children: [
+        ReorderableDragStartListener(
+          index: index,
+          child: const Padding(
+            padding: EdgeInsets.only(right: 8),
+            child: Icon(Icons.drag_indicator, size: 20, color: Color(0xFF8b949e)),
+          ),
+        ),
         Icon(
           tab.icon,
           size: 20,

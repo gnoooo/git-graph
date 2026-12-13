@@ -17,7 +17,7 @@
         android:gravity="center_vertical">
 
         <TextView
-            android:id="@+id/tab_graph"
+            android:id="@+id/tab_slot_0"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
@@ -30,7 +30,7 @@
             android:visibility="gone"/>
 
         <TextView
-            android:id="@+id/tab_reviews"
+            android:id="@+id/tab_slot_1"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
@@ -43,7 +43,7 @@
             android:visibility="gone"/>
 
         <TextView
-            android:id="@+id/tab_prs"
+            android:id="@+id/tab_slot_2"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
@@ -56,7 +56,7 @@
             android:visibility="gone"/>
 
         <TextView
-            android:id="@+id/tab_issues"
+            android:id="@+id/tab_slot_3"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
@@ -69,7 +69,7 @@
             android:visibility="gone"/>
 
         <TextView
-            android:id="@+id/tab_notifications"
+            android:id="@+id/tab_slot_4"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
@@ -83,7 +83,7 @@
 
 
         <TextView
-            android:id="@+id/tab_repos"
+            android:id="@+id/tab_slot_5"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"

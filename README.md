@@ -29,9 +29,9 @@ to it: the page slides in from the side of that tab, and its list scrolls:
 - **Graph**: your contribution graph, off by default since the classic widget shows it
 
 Each tab shows its count, and a red dot when a refresh brings new items, until you
-open it. Each row opens on GitHub. Pick the tabs in the app's
-**Overview Widget** card. The lists refresh every 30 minutes, or with the button next
-to the tabs.
+open it. Each row opens on GitHub. Pick the tabs in the app's **Overview Widget**
+card, and drag them by their handle to set their order. The lists refresh every
+30 minutes, or with the button next to the tabs.
 
 **App**
 
