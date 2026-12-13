@@ -8,6 +8,27 @@ class MainActivity: FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        // The GitHub token, kept encrypted with an Android Keystore key
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gitgraph/token")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "save" -> {
+                            TokenStore.save(this, call.argument<String>("token") ?: "")
+                            result.success(null)
+                        }
+                        "get" -> result.success(TokenStore.get(this))
+                        "clear" -> {
+                            TokenStore.clear(this)
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("token_store", e.message, null)
+                }
+            }
+
         // Lets the app draw the Material You theme with the same colors as the widget
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gitgraph/material_you")
             .setMethodCallHandler { call, result ->

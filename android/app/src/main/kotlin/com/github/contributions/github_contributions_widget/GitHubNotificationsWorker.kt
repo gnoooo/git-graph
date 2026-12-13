@@ -60,7 +60,6 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
 
         // Written by Flutter's shared_preferences, which prefixes every key with "flutter."
         private const val FLUTTER_PREFS = "FlutterSharedPreferences"
-        private const val TOKEN_KEY = "flutter.github_token"
         private const val INBOX_ENABLED_KEY = "flutter.github_notifications_enabled"
         private const val STARS_ENABLED_KEY = "flutter.github_star_notifications_enabled"
         private const val FORKS_ENABLED_KEY = "flutter.github_fork_notifications_enabled"
@@ -151,7 +150,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         val stars = flutterPrefs.getBoolean(STARS_ENABLED_KEY, false)
         val forks = flutterPrefs.getBoolean(FORKS_ENABLED_KEY, false)
         if (!inbox && !stars && !forks) return Result.success()
-        val token = flutterPrefs.getString(TOKEN_KEY, null)
+        val token = TokenStore.get(applicationContext)
         if (token.isNullOrEmpty()) return Result.success()
 
         val state = applicationContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)

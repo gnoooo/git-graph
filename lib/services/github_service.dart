@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/contribution.dart';
@@ -9,7 +10,11 @@ import '../services/notification_service.dart';
 class GitHubService {
   static const String _baseUrl = 'https://api.github.com/graphql';
   static const String _usernameKey = 'github_username';
-  static const String _tokenKey = 'github_token';
+  // Where earlier versions kept the token in plain text
+  static const String _legacyTokenKey = 'github_token';
+
+  // The token itself lives natively, encrypted with an Android Keystore key (TokenStore.kt)
+  static const MethodChannel _tokenChannel = MethodChannel('gitgraph/token');
   static const String _cachedDataKey = 'cached_contribution_data';
   static const String _avatarUrlKey = 'github_avatar_url';
   static const String _cachedYearlyDataKey = 'cached_yearly_contribution_data';
@@ -40,7 +45,8 @@ class GitHubService {
   static Future<void> saveCredentials(String username, String token) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_usernameKey, username);
-    await prefs.setString(_tokenKey, token);
+    await _tokenChannel.invokeMethod('save', {'token': token});
+    await prefs.remove(_legacyTokenKey);
   }
 
   /// Get saved username
@@ -51,8 +57,8 @@ class GitHubService {
 
   /// Get saved token
   static Future<String?> getToken() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_tokenKey);
+    // Also moves a token saved in plain text by an earlier version into the encrypted store
+    return _tokenChannel.invokeMethod<String>('get');
   }
 
   /// Check if credentials are saved
@@ -66,7 +72,8 @@ class GitHubService {
   static Future<void> clearCredentials() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_usernameKey);
-    await prefs.remove(_tokenKey);
+    await prefs.remove(_legacyTokenKey);
+    await _tokenChannel.invokeMethod('clear');
     await prefs.remove(_cachedDataKey);
     await prefs.remove(_avatarUrlKey);
   }

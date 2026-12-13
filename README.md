@@ -29,7 +29,8 @@ This fork rounds the widget's cells like GitHub's own graph, stops the bottom ro
 - Four color themes, applied to both the app and the widget
 
 > [!NOTE]
-> Your token is stored only on your device, and the app talks to GitHub directly.
+> Your token is stored only on your device, encrypted with a key held by the Android
+> Keystore, and the app talks to GitHub directly.
 > Nothing is sent anywhere else.
 
 ---
