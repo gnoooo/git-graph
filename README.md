@@ -98,7 +98,7 @@ from that app when asked.
 |---|---|
 | Flutter (stable) | builds the app |
 | Android SDK | platform, build tools and `adb` |
-| JDK 17 | runs Gradle |
+| JDK 17 or newer | runs Gradle |
 
 ### Arch Linux
 
@@ -130,10 +130,8 @@ flutter build apk --release --android-skip-build-dependency-validation
 ```
 
 > [!NOTE]
-> The project still pins Gradle 8.7, Android Gradle Plugin 8.2.1 and Kotlin 1.9.0.
-> Recent Flutter releases reject those versions by default;
-> `--android-skip-build-dependency-validation` skips that check, and the build
-> itself works.
+> The Android build uses Gradle 9.5, Android Gradle Plugin 9.3.1 and Kotlin 2.4.20,
+> the versions Flutter 3.50 is tested with, and needs JDK 17 or newer.
 
 ---
 
