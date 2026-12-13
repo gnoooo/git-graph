@@ -22,6 +22,7 @@ This fork rounds the widget's cells like GitHub's own graph, stops the bottom ro
 - Tap any cell for its date and contribution count
 - Year-over-year comparison and a breakdown of your contribution activity
 - Daily reminders, with the evening one skipped once you have contributed
+- GitHub notifications on your phone: issues, pull requests, mentions, review requests and CI results from your GitHub inbox, checked about every 15 minutes
 - Pull to refresh, with cached data shown while offline
 - Four color themes, applied to both the app and the widget
 
@@ -68,7 +69,7 @@ change lives on its own branch, stacked in this order:
 
 - Android 7.0 or newer, Android 12 or newer for Material You
 - A GitHub account
-- A personal access token (classic) with the `read:user` scope
+- A personal access token (classic) with the `read:user` scope, plus `notifications` for GitHub notifications
 
 ---
 
@@ -138,11 +139,13 @@ flutter build apk --release --android-skip-build-dependency-validation
 
 ## Setup
 
-1. Create a [personal access token (classic)](https://github.com/settings/tokens/new) with the `read:user` scope
+1. Create a [personal access token (classic)](https://github.com/settings/tokens/new) with the `read:user` scope,
+   and `notifications` too if you want your GitHub notifications on the phone
 2. Open GitGraph, enter your username and paste the token
 3. Tap **Save & Fetch Contributions**
 4. Long-press your home screen, open **Widgets**, find **GitGraph** and drag it out
 5. Resize it until it looks right
+6. Optionally, turn on **GitHub Notifications** in the app
 
 ---
 
@@ -153,6 +156,20 @@ flutter build apk --release --android-skip-build-dependency-validation
 
 Widgets update hourly. Tap **Update Widget Now** in the app to refresh it
 immediately.
+</details>
+
+<details>
+<summary><b>GitHub notifications don't arrive</b></summary>
+
+Android runs the check about every 15 minutes, and battery saving can delay it
+further. Only threads that turn up after you enabled the feature are notified, not
+the ones already unread in your inbox. Fine-grained tokens can't read
+notifications: use a classic token with the `notifications` scope. To see what the
+check does:
+
+```bash
+adb logcat -s GitHubNotifications
+```
 </details>
 
 <details>

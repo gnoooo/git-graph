@@ -49,18 +49,6 @@
                 android:resource="@xml/github_contributions_widget_info"/>
         </receiver>
         
-        <!-- WorkManager Initialization -->
-        <provider
-            android:name="androidx.startup.InitializationProvider"
-            android:authorities="${applicationId}.androidx-startup"
-            android:exported="false"
-            tools:node="merge">
-            <meta-data
-                android:name="androidx.work.WorkManagerInitializer"
-                android:value="androidx.startup"
-                tools:node="remove"/>
-        </provider>
-        
         <!-- Boot Receiver for Widget Updates -->
         <receiver
             android:name=".BootReceiver"

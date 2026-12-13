@@ -18,5 +18,25 @@ class MainActivity: FlutterActivity() {
                     result.notImplemented()
                 }
             }
+
+        // Turns the background check of the GitHub notification inbox on and off
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gitgraph/github_notifications")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "schedule" -> {
+                        GitHubNotificationsWorker.schedule(this)
+                        result.success(null)
+                    }
+                    "checkNow" -> {
+                        GitHubNotificationsWorker.checkNow(this)
+                        result.success(null)
+                    }
+                    "cancel" -> {
+                        GitHubNotificationsWorker.cancel(this)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 }

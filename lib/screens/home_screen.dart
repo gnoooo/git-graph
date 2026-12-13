@@ -6,10 +6,12 @@ import '../models/activity_summary.dart';
 import '../services/github_service.dart';
 import '../services/widget_service.dart';
 import '../services/notification_service.dart';
+import '../services/github_notifications_service.dart';
 import '../widgets/contribution_graph.dart';
 import '../widgets/shimmer_skeleton.dart';
 import '../widgets/year_comparison.dart';
 import '../widgets/reminder_settings.dart';
+import '../widgets/github_notifications_settings.dart';
 import '../widgets/activity_summary.dart';
 import '../widgets/connectivity_banner.dart';
 
@@ -265,6 +267,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     if (confirm == true) {
+      await GitHubNotificationsService.disable();
       await GitHubService.clearCredentials();
       setState(() {
         _isConfigured = false;
@@ -348,6 +351,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     _buildActivitySummaryCard(),
                     const SizedBox(height: 16),
                     const ReminderSettingsCard(),
+                    const SizedBox(height: 16),
+                    const GitHubNotificationsCard(),
                     const SizedBox(height: 16),
                     _buildWidgetInstructions(),
                   ],
@@ -478,7 +483,8 @@ class _HomeScreenState extends State<HomeScreen> {
           const Text(
             '1. Go to GitHub Settings → Developer settings\n'
             '2. Click "Personal access tokens" → "Tokens (classic)"\n'
-            '3. Generate new token with "read:user" scope\n'
+            '3. Generate new token with the "read:user" scope\n'
+            '   (add "notifications" for GitHub notifications)\n'
             '4. Copy and paste the token here',
             style: TextStyle(color: Color(0xFF8b949e), fontSize: 12),
           ),

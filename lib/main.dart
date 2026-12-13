@@ -3,6 +3,7 @@ import 'package:home_widget/home_widget.dart';
 import 'screens/home_screen.dart';
 import 'services/widget_service.dart';
 import 'services/notification_service.dart';
+import 'services/github_notifications_service.dart';
 import 'widgets/contribution_graph.dart';
 
 const String appGroupId = 'com.github.contributions.widget';
@@ -25,6 +26,9 @@ void main() async {
   
   // Reschedule any existing reminders (e.g., after app update or reboot)
   await NotificationService.rescheduleReminderIfEnabled();
+
+  // Keep the GitHub notification check registered after an app update
+  await GitHubNotificationsService.rescheduleIfEnabled();
   
   runApp(const GitHubContributionsApp());
 }
