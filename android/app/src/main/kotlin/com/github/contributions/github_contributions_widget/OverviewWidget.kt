@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.format.DateUtils
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.util.Log
@@ -31,6 +32,7 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.DateFormat
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -313,13 +315,15 @@ class OverviewWidget : AppWidgetProvider() {
                 )
             )
 
+            applyFooter(context, views, stored)
+
             // The graph page, drawn only when its tab is on
             if (Tab.GRAPH in tabs) {
                 val options = manager.getAppWidgetOptions(appWidgetId)
                 val density = context.resources.displayMetrics.density
-                // Inside the padding, below the tab row
+                // Inside the padding, between the tab row and the footer
                 val width = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) - 12) * density).toInt()
-                val height = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180) - 12 - 34) * density).toInt()
+                val height = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180) - 12 - 34 - 16) * density).toInt()
                 // Tapping the graph opens the app
                 val openApp = PendingIntent.getActivity(
                     context, 0,
@@ -369,11 +373,32 @@ class OverviewWidget : AppWidgetProvider() {
             manager.updateAppWidget(appWidgetId, views)
         }
 
+        /**
+         * Under the lists: when they were last updated, or in red why the last
+         * refresh failed. A clock time rather than "5m ago", which the widget
+         * couldn't keep current between refreshes.
+         */
+        private fun applyFooter(context: Context, views: RemoteViews, stored: JSONObject?) {
+            val updatedAt = stored?.optLong("updatedAt")?.takeIf { it > 0 }
+            val time = updatedAt?.let {
+                DateUtils.formatSameDayTime(it, System.currentTimeMillis(), DateFormat.SHORT, DateFormat.SHORT)
+            }
+            val error = stored?.optString("error")?.ifEmpty { null }
+            val text = when {
+                error != null -> listOfNotNull(error, time?.let { "updated $it" }).joinToString(" · ")
+                time != null -> "Updated $time"
+                else -> null
+            }
+            views.setViewVisibility(R.id.overview_footer, if (text == null) View.GONE else View.VISIBLE)
+            views.setTextViewText(R.id.overview_footer, text ?: "")
+            views.setTextColor(R.id.overview_footer, if (error != null) BADGE else INACTIVE_TEXT)
+        }
+
         /** What a tab's page says when its list is empty. */
         private fun emptyText(context: Context, data: JSONObject?, tab: Tab): String = when {
             TokenStore.get(context).isNullOrEmpty() -> "Log in to GitGraph to see your pull requests and issues"
             data == null -> "Loading…"
-            data.has("error") -> data.optString("error")
+            OverviewWorker.section(data, tab.id) == null && data.has("error") -> data.optString("error")
             OverviewWorker.section(data, tab.id) == null -> "Needs the \"notifications\" scope on your token"
             else -> when (tab) {
                 Tab.REVIEWS -> "No pull request waiting on you"
@@ -528,7 +553,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
 
         private val QUERY = """
             fragment PrFields on PullRequest {
-              title url number updatedAt isDraft reviewDecision
+              title url number updatedAt isDraft reviewDecision mergeable
               author { login }
               repository { nameWithOwner }
               commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -548,7 +573,23 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                   nodes {
                     name url pushedAt isArchived isPrivate isFork stargazerCount
                     primaryLanguage { name color }
-                    defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
+                    defaultBranchRef {
+                      name
+                      target {
+                        ... on Commit {
+                          oid
+                          statusCheckRollup {
+                            state
+                            contexts(first: 30) {
+                              nodes {
+                                ... on CheckRun { name conclusion permalink }
+                                ... on StatusContext { context state targetUrl }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
                     openIssues: issues(states: OPEN) { totalCount }
                     openPullRequests: pullRequests(states: OPEN) { totalCount }
                     issues(states: OPEN, first: 5, orderBy: {field: UPDATED_AT, direction: DESC}) {
@@ -596,14 +637,18 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             }
             is GitHubApi.Result.Refused -> {
                 Log.w(TAG, "GitHub refused the overview request: ${result.reason}")
-                data.put("error", "GitHub refused the request. Check your token in GitGraph.")
+                return keepLastWithError(
+                    when {
+                        result.reason == "HTTP 401" -> "Token expired or revoked: log in again in GitGraph"
+                        result.reason == "HTTP 403" -> "GitHub refused the request: rate limit or token scope"
+                        else -> "GitHub couldn't answer the request"
+                    }
+                )
             }
             is GitHubApi.Result.Failed -> {
                 Log.w(TAG, "Fetching the overview failed: ${result.reason}")
-                // Keep showing the last list while offline
                 if (runAttemptCount < 3) return Result.retry()
-                OverviewWidget.updateAll(applicationContext)
-                return Result.success()
+                return keepLastWithError("Couldn't reach GitHub")
             }
         }
 
@@ -623,17 +668,42 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         return Result.success()
     }
 
-    /** Tells the widget which tabs gained items (by link) since the last refresh. */
+    /**
+     * Keeps the last lists, which a failed refresh can't replace, and says why
+     * they weren't updated: the widget shows it under them.
+     */
+    private fun keepLastWithError(message: String): Result {
+        val data = load(applicationContext) ?: JSONObject().put("sections", JSONArray())
+        save(applicationContext, data.put("error", message))
+        OverviewWidget.updateAll(applicationContext)
+        return Result.success()
+    }
+
+    /**
+     * Tells the widget which tabs gained items (by link) since the last refresh,
+     * and the Repos tab when a repository's CI started failing.
+     */
     private fun markNewItems(previous: JSONObject?, current: JSONObject) {
         // The first fetch has nothing to compare with
-        if (previous == null || previous.has("error")) return
+        if (previous == null) return
         val sections = current.optJSONArray("sections") ?: return
         val grown = (0 until sections.length()).map { sections.getJSONObject(it) }.filter { section ->
             val id = section.optString("id")
             val before = section(previous, id) ?: return@filter false
-            urls(section).any { it !in urls(before) }
+            urls(section).any { it !in urls(before) } || (id == "repos" && newlyFailing(before, section))
         }.map { it.optString("id") }
         if (grown.isNotEmpty()) OverviewWidget.markNewItems(applicationContext, grown)
+    }
+
+    private fun newlyFailing(before: JSONObject, now: JSONObject): Boolean {
+        fun failing(section: JSONObject): Set<String> {
+            val items = section.optJSONArray("items") ?: return emptySet()
+            return (0 until items.length()).map { items.getJSONObject(it) }
+                .filter { it.optString("ci") == "Failing" }
+                .map { it.optString("url") }
+                .toSet()
+        }
+        return (failing(now) - failing(before)).isNotEmpty()
     }
 
     private fun urls(section: JSONObject): Set<String> {
@@ -683,10 +753,9 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             .filter { !it.optBoolean("isArchived") }
             .map { repo ->
                 val language = repo.optJSONObject("primaryLanguage")
-                val ci = repo.optJSONObject("defaultBranchRef")?.optJSONObject("target")
-                    ?.optJSONObject("statusCheckRollup")?.optString("state")
+                val ci = GitHubApi.defaultBranchCi(repo)
                 // The CI of the default branch: a word after a colored dot
-                val ciStatus = when (ci) {
+                val ciStatus = when (ci?.state) {
                     "SUCCESS" -> "Passing" to GREEN
                     "FAILURE", "ERROR" -> "Failing" to RED
                     "PENDING", "EXPECTED" -> "Running" to YELLOW
@@ -706,7 +775,12 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 val color = language?.optString("color")
                     ?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: GREY
                 item(repo.optString("name"), detail, language?.optString("name") ?: "", color, repo.optString("url"))
-                    .apply { ciStatus?.let { (word, ciColor) -> put("ci", word).put("ciColor", ciColor) } }
+                    .apply {
+                        ciStatus?.let { (word, ciColor) -> put("ci", word).put("ciColor", ciColor) }
+                        // A failing repository opens on the check that failed; "url"
+                        // stays the repository's, which tells the items apart
+                        if (ci?.failing == true) put("link", ci.failedUrl ?: "${repo.optString("url")}/actions")
+                    }
             }
 
     private fun pullRequestItem(pr: JSONObject, showAuthor: Boolean, reviewRequested: Boolean = false): JSONObject {
@@ -733,6 +807,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             "PENDING", "EXPECTED" -> add("● CI", YELLOW, 3)
             "FAILURE", "ERROR" -> add("✗ CI", RED, 5)
         }
+        if (pr.optString("mergeable") == "CONFLICTING") add("Conflicts", RED, 4)
         when (pr.optString("reviewDecision")) {
             "APPROVED" -> add("Approved", GREEN, 2)
             "CHANGES_REQUESTED" -> add("Changes requested", RED, 4)
@@ -840,7 +915,7 @@ class OverviewListService : RemoteViewsService() {
             views.setTextViewText(R.id.item_detail, detailText(row))
             views.setTextViewText(R.id.item_status, row.optString("status"))
             views.setTextColor(R.id.item_status, row.optInt("color", Color.GRAY))
-            views.setOnClickFillInIntent(R.id.item_row, Intent().setData(Uri.parse(row.optString("url"))))
+            views.setOnClickFillInIntent(R.id.item_row, Intent().setData(Uri.parse(row.optString("link").ifEmpty { row.optString("url") })))
             return views
         }
 

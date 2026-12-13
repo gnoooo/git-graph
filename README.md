@@ -22,16 +22,17 @@ A second, larger widget for a global view, organized in tabs. Tap a tab to switc
 to it: the page slides in from the side of that tab, and its list scrolls:
 
 - **Incoming**: pull requests others opened on your repositories, and review requests
-- **PRs**: your open pull requests, with their CI and review state
+- **PRs**: your open pull requests, with their CI and review state, and whether they conflict
 - **Issues**: assigned to you, and open on your repositories
 - **Notifs**: your unread notifications, when the token has the `notifications` scope
-- **Repos**: your repositories, most recently pushed first, with stars, open PRs and issues, and whether the CI passed on the default branch; off by default
+- **Repos**: your repositories, most recently pushed first, with stars, open PRs and issues, and whether the CI passed on the default branch (a failing one opens on the check that failed); off by default
 - **Graph**: your contribution graph, off by default since the classic widget shows it
 
-Each tab shows its count, and a red dot when a refresh brings new items, until you
-open it. Each row opens on GitHub. Pick the tabs in the app's **Overview Widget**
+Each tab shows its count, and a red dot when a refresh brings new items, or a
+repository's CI starts failing, until you open it. Each row opens on GitHub. Pick the tabs in the app's **Overview Widget**
 card, and drag them by their handle to set their order. The lists refresh every
-30 minutes, or with the button next to the tabs.
+30 minutes, or with the button next to the tabs. Under them, the widget shows when
+they were last updated, or in red why the last refresh failed, keeping the last lists.
 
 **App**
 
@@ -43,6 +44,7 @@ card, and drag them by their handle to set their order. The lists refresh every
   - your GitHub inbox: issues, pull requests, mentions, review requests and CI results
   - new stars and forks on your repositories, which the inbox doesn't report
   - new followers
+  - the CI failing on the default branch of one of your repositories, once per commit
 - Pull to refresh, with cached data shown while offline
 - Four color themes, applied to both the app and the widget
 

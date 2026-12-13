@@ -21,6 +21,46 @@ object GitHubApi {
     }
 
     /** Runs a GraphQL query and returns its "data" object. */
+    /**
+     * The CI of a repository's default branch, read from a query that asks, on
+     * the repository, for:
+     * defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state
+     *   contexts(first: 30) { nodes { ... on CheckRun { name conclusion permalink }
+     *   ... on StatusContext { context state targetUrl } } } } } } }
+     */
+    class BranchCi(
+        // SUCCESS, FAILURE, ERROR, PENDING or EXPECTED
+        val state: String,
+        val commit: String,
+        val branch: String,
+        // The first check that failed, and where to see it
+        val failedCheck: String?,
+        val failedUrl: String?
+    ) {
+        val failing get() = state == "FAILURE" || state == "ERROR"
+    }
+
+    private val FAILED_CONCLUSIONS = setOf("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")
+
+    /** The default branch's CI, or null when it has none. */
+    fun defaultBranchCi(repo: JSONObject): BranchCi? {
+        val ref = repo.optJSONObject("defaultBranchRef") ?: return null
+        val commit = ref.optJSONObject("target") ?: return null
+        val rollup = commit.optJSONObject("statusCheckRollup") ?: return null
+        val checks = rollup.optJSONObject("contexts")?.optJSONArray("nodes")
+        val failed = (0 until (checks?.length() ?: 0)).mapNotNull { checks?.optJSONObject(it) }.firstOrNull {
+            // A check run has a conclusion, a commit status a state
+            it.optString("conclusion") in FAILED_CONCLUSIONS || it.optString("state") in setOf("FAILURE", "ERROR")
+        }
+        return BranchCi(
+            state = rollup.optString("state"),
+            commit = commit.optString("oid"),
+            branch = ref.optString("name"),
+            failedCheck = failed?.let { it.optString("name").ifEmpty { it.optString("context") } }?.ifEmpty { null },
+            failedUrl = failed?.let { it.optString("permalink").ifEmpty { it.optString("targetUrl") } }?.ifEmpty { null }
+        )
+    }
+
     fun graphql(token: String, query: String, variables: JSONObject = JSONObject()): Result<JSONObject> {
         val connection = (URL("https://api.github.com/graphql").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"

@@ -419,4 +419,18 @@
                 android:textSize="12sp"/>
         </ViewFlipper>
     </FrameLayout>
+
+    <!-- When the lists were last updated, or why the last refresh failed -->
+    <TextView
+        android:id="@+id/overview_footer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingTop="2dp"
+        android:paddingEnd="4dp"
+        android:gravity="end"
+        android:textColor="#8b949e"
+        android:textSize="10sp"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:visibility="gone"/>
 </LinearLayout>

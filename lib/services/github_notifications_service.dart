@@ -19,7 +19,10 @@ enum GitHubNotificationCategory {
   forks('github_fork_notifications_enabled'),
 
   /// New followers of the user
-  followers('github_follower_notifications_enabled');
+  followers('github_follower_notifications_enabled'),
+
+  /// The CI failing on the default branch of one of the user's repositories
+  ci('github_ci_notifications_enabled');
 
   const GitHubNotificationCategory(this.prefsKey);
 
@@ -27,7 +30,7 @@ enum GitHubNotificationCategory {
   final String prefsKey;
 }
 
-/// Turns the background checks of GitHub notifications, stars, forks and followers on and off.
+/// Turns the background checks of GitHub notifications, stars, forks, followers and CI on and off.
 ///
 /// The checks run natively (GitHubNotificationsWorker.kt) every 15 minutes,
 /// so notifications keep arriving while the app is closed.

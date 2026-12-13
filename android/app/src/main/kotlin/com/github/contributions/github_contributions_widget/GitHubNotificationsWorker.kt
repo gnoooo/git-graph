@@ -54,6 +54,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val STARS_CHANNEL = "github_stars"
         private const val FORKS_CHANNEL = "github_forks"
         private const val FOLLOWERS_CHANNEL = "github_followers"
+private const val CI_CHANNEL = "github_ci_failures"
         private const val GROUP_KEY = "com.github.contributions.GITHUB_NOTIFICATIONS"
         private const val SUMMARY_ID = 0x6E07
 
@@ -66,6 +67,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val STARS_ENABLED_KEY = "flutter.github_star_notifications_enabled"
         private const val FORKS_ENABLED_KEY = "flutter.github_fork_notifications_enabled"
         private const val FOLLOWERS_ENABLED_KEY = "flutter.github_follower_notifications_enabled"
+        private const val CI_ENABLED_KEY = "flutter.github_ci_notifications_enabled"
 
         // The worker's own state
         private const val STATE_PREFS = "github_notifications_state"
@@ -74,6 +76,8 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val LAST_STAR_KEY = "last_star_at"
         private const val LAST_FORK_KEY = "last_fork_at"
         private const val KNOWN_FOLLOWERS_KEY = "known_followers"
+        // The commit each repository's failing CI was last notified for
+        private const val FAILING_CI_KEY = "failing_ci"
 
         // Followers are compared as a list, read 100 at a time up to this many
         private const val MAX_FOLLOWER_PAGES = 10
@@ -108,7 +112,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
 
         /**
          * Forgets where one category stood, so that turning it back on only
-         * reports what happens from then on. [category] is inbox, stars, forks or followers.
+         * reports what happens from then on. [category] is inbox, stars, forks, followers or ci.
          */
         fun reset(context: Context, category: String) {
             val keys = when (category) {
@@ -116,6 +120,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
                 "stars" -> listOf(LAST_STAR_KEY)
                 "forks" -> listOf(LAST_FORK_KEY)
                 "followers" -> listOf(KNOWN_FOLLOWERS_KEY)
+                "ci" -> listOf(FAILING_CI_KEY)
                 else -> emptyList()
             }
             val editor = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
@@ -136,6 +141,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
                 Triple(STARS_CHANNEL, "New stars", "Someone starred one of your repositories"),
                 Triple(FORKS_CHANNEL, "New forks", "Someone forked one of your repositories"),
                 Triple(FOLLOWERS_CHANNEL, "New followers", "Someone started following you"),
+                Triple(CI_CHANNEL, "CI failures", "The CI failed on the default branch of one of your repositories"),
             ).forEach { (id, name, description) ->
                 val channel = NotificationChannel(id, name, NotificationManager.IMPORTANCE_DEFAULT)
                 channel.description = description
@@ -159,7 +165,8 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         val stars = flutterPrefs.getBoolean(STARS_ENABLED_KEY, false)
         val forks = flutterPrefs.getBoolean(FORKS_ENABLED_KEY, false)
         val followers = flutterPrefs.getBoolean(FOLLOWERS_ENABLED_KEY, false)
-        if (!inbox && !stars && !forks && !followers) return Result.success()
+        val ci = flutterPrefs.getBoolean(CI_ENABLED_KEY, false)
+        if (!inbox && !stars && !forks && !followers && !ci) return Result.success()
         val token = TokenStore.get(applicationContext)
         if (token.isNullOrEmpty()) return Result.success()
 
@@ -170,6 +177,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         if (inbox) retry = !checkInbox(token, state)
         if (stars || forks) retry = !checkRepoActivity(token, state, stars, forks) || retry
         if (followers) retry = !checkFollowers(token, state) || retry
+        if (ci) retry = !checkCi(token, state) || retry
 
         if (posted > 0) postSummary()
         return if (retry) Result.retry() else Result.success()
@@ -529,6 +537,73 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
                 )
             }
         }
+        return true
+    }
+
+    // ---- CI of the user's repositories -------------------------------------
+
+    private val CI_QUERY = """
+        query {
+          viewer {
+            repositories(first: 30, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
+              nodes {
+                nameWithOwner url isArchived
+                defaultBranchRef {
+                  name
+                  target {
+                    ... on Commit {
+                      oid
+                      statusCheckRollup {
+                        state
+                        contexts(first: 30) {
+                          nodes {
+                            ... on CheckRun { name conclusion permalink }
+                            ... on StatusContext { context state targetUrl }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+    """.trimIndent()
+
+    /**
+     * Notifies once per commit when the CI fails on the default branch of one of
+     * the user's 30 most recently pushed repositories. Returns false to retry later.
+     */
+    private fun checkCi(token: String, state: SharedPreferences): Boolean {
+        val data = when (val result = GitHubApi.graphql(token, CI_QUERY)) {
+            is GitHubApi.Result.Ok -> result.value
+            is GitHubApi.Result.Refused -> {
+                Log.w(TAG, "GitHub refused the CI check: ${result.reason}")
+                return true
+            }
+            is GitHubApi.Result.Failed -> return false
+        }
+        val repos = data.optJSONObject("viewer")?.optJSONObject("repositories")?.optJSONArray("nodes") ?: JSONArray()
+        val failing = JSONObject()
+        val known = state.getString(FAILING_CI_KEY, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+        for (repo in (0 until repos.length()).mapNotNull { repos.optJSONObject(it) }) {
+            if (repo.optBoolean("isArchived")) continue
+            val ci = GitHubApi.defaultBranchCi(repo)?.takeIf { it.failing } ?: continue
+            val name = repo.optString("nameWithOwner")
+            failing.put(name, ci.commit)
+            // The first check only records where things stand
+            if (known == null || known.optString(name) == ci.commit) continue
+            notify(
+                id = "ci:$name".hashCode(),
+                channel = CI_CHANNEL,
+                title = "CI failing on $name",
+                text = ci.failedCheck?.let { "$it failed on ${ci.branch}" } ?: "The CI failed on ${ci.branch}",
+                url = ci.failedUrl ?: "${repo.optString("url")}/actions"
+            )
+        }
+        state.edit().putString(FAILING_CI_KEY, failing.toString()).apply()
         return true
     }
 
