@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../services/github_notifications_service.dart';
 import '../services/notification_service.dart';
 
-/// Card that turns GitHub inbox, star and fork notifications on and off
+/// Card that turns GitHub inbox, star, fork and follower notifications on and off
 class GitHubNotificationsCard extends StatefulWidget {
   const GitHubNotificationsCard({super.key});
 
@@ -199,6 +199,13 @@ class _GitHubNotificationsCardState extends State<GitHubNotificationsCard> {
                       icon: Icons.call_split,
                       title: 'Forks',
                       subtitle: 'Someone forked one of your repositories',
+                    ),
+                    const Divider(color: Color(0xFF30363d), height: 8),
+                    _buildRow(
+                      category: GitHubNotificationCategory.followers,
+                      icon: Icons.person_add_alt,
+                      title: 'Followers',
+                      subtitle: 'Someone started following you',
                     ),
                   ],
                 ),

@@ -25,6 +25,7 @@ This fork rounds the widget's cells like GitHub's own graph, stops the bottom ro
 - GitHub notifications on your phone, checked about every 15 minutes, each kind turned on separately:
   - your GitHub inbox: issues, pull requests, mentions, review requests and CI results
   - new stars and forks on your repositories, which the inbox doesn't report
+  - new followers
 - Pull to refresh, with cached data shown while offline
 - Four color themes, applied to both the app and the widget
 
@@ -146,7 +147,7 @@ flutter build apk --release --android-skip-build-dependency-validation
 3. Tap **Save & Fetch Contributions**
 4. Long-press your home screen, open **Widgets**, find **GitGraph** and drag it out
 5. Resize it until it looks right
-6. Optionally, pick what you want under **GitHub Notifications** in the app: Inbox, Stars, Forks
+6. Optionally, pick what you want under **GitHub Notifications** in the app: Inbox, Stars, Forks, Followers
 
 ---
 

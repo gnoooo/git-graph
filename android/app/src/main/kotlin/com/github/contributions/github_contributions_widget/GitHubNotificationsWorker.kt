@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit
  * - every thread that became unread in the notification inbox (GET /notifications)
  * - every new star and fork on the repositories the user owns (GraphQL), which
  *   the inbox doesn't report
+ * - every new follower
  *
  * Runs natively so it works while the app is closed. WorkManager keeps the
  * periodic job across reboots; 15 minutes is the shortest period Android allows.
@@ -52,6 +53,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val INBOX_CHANNEL = "github_notifications"
         private const val STARS_CHANNEL = "github_stars"
         private const val FORKS_CHANNEL = "github_forks"
+        private const val FOLLOWERS_CHANNEL = "github_followers"
         private const val GROUP_KEY = "com.github.contributions.GITHUB_NOTIFICATIONS"
         private const val SUMMARY_ID = 0x6E07
 
@@ -63,6 +65,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val INBOX_ENABLED_KEY = "flutter.github_notifications_enabled"
         private const val STARS_ENABLED_KEY = "flutter.github_star_notifications_enabled"
         private const val FORKS_ENABLED_KEY = "flutter.github_fork_notifications_enabled"
+        private const val FOLLOWERS_ENABLED_KEY = "flutter.github_follower_notifications_enabled"
 
         // The worker's own state
         private const val STATE_PREFS = "github_notifications_state"
@@ -70,6 +73,10 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val LAST_SEEN_KEY = "last_seen_updated_at"
         private const val LAST_STAR_KEY = "last_star_at"
         private const val LAST_FORK_KEY = "last_fork_at"
+        private const val KNOWN_FOLLOWERS_KEY = "known_followers"
+
+        // Followers are compared as a list, read 100 at a time up to this many
+        private const val MAX_FOLLOWER_PAGES = 10
 
         private val GREEN = Color.parseColor("#238636")
 
@@ -101,13 +108,14 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
 
         /**
          * Forgets where one category stood, so that turning it back on only
-         * reports what happens from then on. [category] is inbox, stars or forks.
+         * reports what happens from then on. [category] is inbox, stars, forks or followers.
          */
         fun reset(context: Context, category: String) {
             val keys = when (category) {
                 "inbox" -> listOf(LAST_SEEN_KEY, LAST_MODIFIED_KEY)
                 "stars" -> listOf(LAST_STAR_KEY)
                 "forks" -> listOf(LAST_FORK_KEY)
+                "followers" -> listOf(KNOWN_FOLLOWERS_KEY)
                 else -> emptyList()
             }
             val editor = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
@@ -127,6 +135,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
                     "Issues, pull requests, mentions and reviews from your GitHub inbox"),
                 Triple(STARS_CHANNEL, "New stars", "Someone starred one of your repositories"),
                 Triple(FORKS_CHANNEL, "New forks", "Someone forked one of your repositories"),
+                Triple(FOLLOWERS_CHANNEL, "New followers", "Someone started following you"),
             ).forEach { (id, name, description) ->
                 val channel = NotificationChannel(id, name, NotificationManager.IMPORTANCE_DEFAULT)
                 channel.description = description
@@ -149,7 +158,8 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         val inbox = flutterPrefs.getBoolean(INBOX_ENABLED_KEY, false)
         val stars = flutterPrefs.getBoolean(STARS_ENABLED_KEY, false)
         val forks = flutterPrefs.getBoolean(FORKS_ENABLED_KEY, false)
-        if (!inbox && !stars && !forks) return Result.success()
+        val followers = flutterPrefs.getBoolean(FOLLOWERS_ENABLED_KEY, false)
+        if (!inbox && !stars && !forks && !followers) return Result.success()
         val token = TokenStore.get(applicationContext)
         if (token.isNullOrEmpty()) return Result.success()
 
@@ -159,6 +169,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         var retry = false
         if (inbox) retry = !checkInbox(token, state)
         if (stars || forks) retry = !checkRepoActivity(token, state, stars, forks) || retry
+        if (followers) retry = !checkFollowers(token, state) || retry
 
         if (posted > 0) postSummary()
         return if (retry) Result.retry() else Result.success()
@@ -245,29 +256,8 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
             title = repository.optString("full_name", "GitHub"),
             text = title,
             subText = subText.ifEmpty { null },
-            url = webUrl(subject, repository)
+            url = GitHubApi.threadWebUrl(thread)
         )
-    }
-
-    /** Turns the thread's API link into the page a browser should open. */
-    private fun webUrl(subject: JSONObject, repository: JSONObject): String {
-        val repoUrl = repository.optString("html_url", "").ifEmpty { "https://github.com/notifications" }
-        val apiUrl = if (subject.isNull("url")) "" else subject.optString("url")
-        val path = apiUrl.removePrefix("https://api.github.com/repos/")
-        if (apiUrl.isEmpty() || path == apiUrl) {
-            return when (subject.optString("type")) {
-                "CheckSuite", "WorkflowRun" -> "$repoUrl/actions"
-                "Discussion" -> "$repoUrl/discussions"
-                else -> repoUrl
-            }
-        }
-        return when {
-            "/pulls/" in path -> "https://github.com/" + path.replace("/pulls/", "/pull/")
-            "/issues/" in path -> "https://github.com/$path"
-            "/commits/" in path -> "https://github.com/" + path.replace("/commits/", "/commit/")
-            "/releases/" in path -> "$repoUrl/releases"
-            else -> repoUrl
-        }
     }
 
     private fun describeType(type: String): String? = when (type) {
@@ -336,44 +326,19 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
             }
         """.trimIndent()
 
-        val connection = (URL("https://api.github.com/graphql").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            setRequestProperty("Authorization", "Bearer $token")
-            setRequestProperty("Content-Type", "application/json")
-        }
-
-        return try {
-            connection.outputStream.use {
-                it.write(JSONObject().put("query", query).toString().toByteArray())
+        return when (val result = GitHubApi.graphql(token, query)) {
+            is GitHubApi.Result.Ok -> {
+                result.value.optJSONObject("viewer")?.let { handleRepoActivity(it, state, stars, forks) }
+                true
             }
-            when (val code = connection.responseCode) {
-                HttpURLConnection.HTTP_OK -> {
-                    val body = connection.inputStream.bufferedReader().use { it.readText() }
-                    val viewer = JSONObject(body).optJSONObject("data")?.optJSONObject("viewer")
-                    if (viewer == null) {
-                        Log.w(TAG, "GitHub's answer about stars and forks had no data")
-                        return true
-                    }
-                    handleRepoActivity(viewer, state, stars, forks)
-                    true
-                }
-                401, 403 -> {
-                    Log.w(TAG, "GitHub refused the stars and forks request ($code)")
-                    true
-                }
-                else -> {
-                    Log.w(TAG, "GitHub answered $code for stars and forks, retrying later")
-                    false
-                }
+            is GitHubApi.Result.Refused -> {
+                Log.w(TAG, "GitHub refused the stars and forks request: ${result.reason}")
+                true
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Checking stars and forks failed", e)
-            false
-        } finally {
-            connection.disconnect()
+            is GitHubApi.Result.Failed -> {
+                Log.w(TAG, "Checking stars and forks failed (${result.reason}), retrying later")
+                false
+            }
         }
     }
 
@@ -473,6 +438,98 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
             url = if (repos.size == 1) "${events.first().repoUrl}/$repoPage"
                   else "https://github.com/$login?tab=repositories"
         )
+    }
+
+    // ---- Followers -----------------------------------------------------------
+
+    /**
+     * GitHub doesn't say when someone followed, so the followers are compared with
+     * the list from the last check. Returns false when the check should be retried.
+     */
+    private fun checkFollowers(token: String, state: SharedPreferences): Boolean {
+        val query = """
+            query(${'$'}after: String) {
+              viewer {
+                login
+                followers(first: 100, after: ${'$'}after) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { login name url }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val current = linkedMapOf<String, Pair<String, String>>() // login to (name, url)
+        var after: String? = null
+        var complete = false
+        var viewerLogin = ""
+        for (page in 0 until MAX_FOLLOWER_PAGES) {
+            val variables = JSONObject().put("after", after ?: JSONObject.NULL)
+            when (val result = GitHubApi.graphql(token, query, variables)) {
+                is GitHubApi.Result.Ok -> {
+                    val viewer = result.value.optJSONObject("viewer") ?: return true
+                    viewerLogin = viewer.optString("login")
+                    val followers = viewer.optJSONObject("followers") ?: return true
+                    val nodes = followers.optJSONArray("nodes") ?: JSONArray()
+                    for (i in 0 until nodes.length()) {
+                        val node = nodes.getJSONObject(i)
+                        current[node.optString("login")] =
+                            Pair(node.optString("name").takeIf { it.isNotEmpty() && it != "null" } ?: "", node.optString("url"))
+                    }
+                    val pageInfo = followers.optJSONObject("pageInfo")
+                    if (pageInfo?.optBoolean("hasNextPage") != true) {
+                        complete = true
+                        break
+                    }
+                    after = pageInfo.optString("endCursor")
+                }
+                is GitHubApi.Result.Refused -> {
+                    Log.w(TAG, "GitHub refused the followers request: ${result.reason}")
+                    return true
+                }
+                is GitHubApi.Result.Failed -> {
+                    Log.w(TAG, "Checking followers failed (${result.reason}), retrying later")
+                    return false
+                }
+            }
+        }
+
+        // With a partial list, anyone past the limit would look new: don't guess
+        if (!complete) {
+            Log.w(TAG, "More than ${MAX_FOLLOWER_PAGES * 100} followers, follower notifications are skipped")
+            return true
+        }
+
+        val known = state.getString(KNOWN_FOLLOWERS_KEY, null)?.let { json ->
+            val array = JSONArray(json)
+            (0 until array.length()).map { array.getString(it) }.toSet()
+        }
+        state.edit().putString(KNOWN_FOLLOWERS_KEY, JSONArray(current.keys.toList()).toString()).apply()
+        // The first run only records the current followers
+        if (known == null) return true
+
+        val fresh = current.filterKeys { it !in known }
+        if (fresh.size > MAX_SEPARATE) {
+            notify(
+                id = "batch:followers".hashCode(),
+                channel = FOLLOWERS_CHANNEL,
+                title = "${fresh.size} new followers",
+                text = fresh.keys.joinToString(", "),
+                url = "https://github.com/$viewerLogin?tab=followers"
+            )
+        } else {
+            fresh.forEach { (login, info) ->
+                val (name, url) = info
+                notify(
+                    id = "follower:$login".hashCode(),
+                    channel = FOLLOWERS_CHANNEL,
+                    title = "New follower",
+                    text = if (name.isEmpty()) "$login started following you" else "$name ($login) started following you",
+                    url = url.ifEmpty { "https://github.com/$login" }
+                )
+            }
+        }
+        return true
     }
 
     // ---- Posting -----------------------------------------------------------
