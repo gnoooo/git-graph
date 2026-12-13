@@ -261,6 +261,17 @@ class OverviewWidget : AppWidgetProvider() {
                 views.setViewVisibility(pages.flipper, if (pages == shown) View.VISIBLE else View.INVISIBLE)
                 if (pages == shown && previous != null && selected != previous) {
                     // Slides from the page shown, which is the previous one in both sets
+                    val from = previous.ordinal
+                    // The pages share one out animation, and a page that slid out
+                    // keeps it: restarting it would replay that page as a ghost. Each
+                    // other page is made the target once, which swaps it for the in
+                    // animation, then hidden, so the next switch clears it. All this
+                    // runs before anything is drawn, so none of it shows.
+                    pages.pages.indices.filter { it != from && it != page }.forEach { other ->
+                        views.setDisplayedChild(pages.flipper, other)
+                        views.setViewVisibility(pages.pages[other], View.GONE)
+                    }
+                    views.setViewVisibility(pages.pages[from], View.VISIBLE)
                     views.setDisplayedChild(pages.flipper, page)
                 } else {
                     // Switches without an animation: an animation started on a hidden
