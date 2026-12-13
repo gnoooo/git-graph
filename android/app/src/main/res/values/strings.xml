@@ -8,4 +8,5 @@
     <string name="overview_title">GitHub</string>
     <string name="overview_refresh">Refresh</string>
     <string name="overview_loading">Loading…</string>
+    <string name="overview_no_tabs">Turn on tabs in the GitGraph app</string>
 </resources>

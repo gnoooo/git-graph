@@ -7,10 +7,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import androidx.work.Constraints
@@ -31,16 +38,25 @@ import java.util.concurrent.TimeUnit
 /**
  * The overview widget: a row of tabs (contribution graph, review requests, the
  * user's pull requests, issues, unread notifications) and, below them, the
- * selected tab's list, which scrolls vertically. Each row opens on GitHub.
+ * selected tab's page, whose list scrolls vertically. Each row opens on GitHub.
  *
- * Which tabs show is set in the app. Each widget remembers its selected tab.
+ * Which tabs show is set in the app. Each widget remembers its selected tab, and
+ * a red dot marks a tab with new items since the last refresh, until it's opened.
  * OverviewWorker fetches the lists every 30 minutes and on the refresh button;
- * OverviewListService shows the selected tab's list.
+ * OverviewListService fills each tab's list.
  */
 class OverviewWidget : AppWidgetProvider() {
 
-    /** A tab: its id (also the worker's section id), label and the view showing it. */
-    enum class Tab(val id: String, val label: String, val viewId: Int, val enabledByDefault: Boolean) {
+    /**
+     * A tab: its id (also the worker's section id), label and view in the tab row.
+     * Its page index is the ordinal. GRAPH has no list.
+     */
+    enum class Tab(
+        val id: String,
+        val label: String,
+        val tabViewId: Int,
+        val enabledByDefault: Boolean
+    ) {
         GRAPH("graph", "Graph", R.id.tab_graph, false),
         REVIEWS("reviews", "Reviews", R.id.tab_reviews, true),
         PRS("prs", "PRs", R.id.tab_prs, true),
@@ -49,21 +65,78 @@ class OverviewWidget : AppWidgetProvider() {
 
         // Set in the app's "Overview widget" card, through Flutter's shared_preferences
         val prefsKey get() = "flutter.overview_tab_$id"
+
+        companion object {
+            val lists get() = values().filter { it != GRAPH }
+            fun byId(id: String?) = values().firstOrNull { it.id == id }
+        }
     }
+
+    /**
+     * One set of the tabs' pages. The layout holds two: a widget can't change its
+     * animation per tap, so FORWARD slides toward the left (to a tab further right)
+     * and BACK toward the right (to a tab further left).
+     */
+    private class Pages(
+        val flipper: Int,
+        val graph: Int,
+        val grid: Int,
+        val lists: Map<Tab, Int>,
+        val empties: Map<Tab, Int>,
+        // Each page, by tab ordinal, then the "no tab" page
+        val pages: List<Int>
+    )
 
     companion object {
         private const val TAG = "OverviewWidget"
         private const val ACTION_REFRESH = "com.github.contributions.OVERVIEW_REFRESH"
         private const val ACTION_SELECT_TAB = "com.github.contributions.OVERVIEW_SELECT_TAB"
         private const val EXTRA_TAB = "tab"
+        private const val EXTRA_PAGE_SET = "page_set"
         private const val FLUTTER_PREFS = "FlutterSharedPreferences"
         private const val STATE_PREFS = "gitgraph_overview_tabs"
+
+        // The page shown when no tab is turned on, after the tabs' pages
+        private const val NO_TABS_PAGE = 5
 
         // Refresh when the widget is shown with data older than this
         private const val STALE_AFTER_MS = 15 * 60 * 1000L
 
+        private val FORWARD = Pages(
+            R.id.overview_flipper, R.id.overview_graph, R.id.overview_grid,
+            mapOf(
+                Tab.REVIEWS to R.id.list_reviews, Tab.PRS to R.id.list_prs,
+                Tab.ISSUES to R.id.list_issues, Tab.NOTIFICATIONS to R.id.list_notifications
+            ),
+            mapOf(
+                Tab.REVIEWS to R.id.empty_reviews, Tab.PRS to R.id.empty_prs,
+                Tab.ISSUES to R.id.empty_issues, Tab.NOTIFICATIONS to R.id.empty_notifications
+            ),
+            listOf(
+                R.id.overview_graph, R.id.page_reviews, R.id.page_prs,
+                R.id.page_issues, R.id.page_notifications, R.id.overview_no_tabs
+            )
+        )
+        private val BACK = Pages(
+            R.id.overview_flipper_back, R.id.overview_graph_back, R.id.overview_grid_back,
+            mapOf(
+                Tab.REVIEWS to R.id.list_reviews_back, Tab.PRS to R.id.list_prs_back,
+                Tab.ISSUES to R.id.list_issues_back, Tab.NOTIFICATIONS to R.id.list_notifications_back
+            ),
+            mapOf(
+                Tab.REVIEWS to R.id.empty_reviews_back, Tab.PRS to R.id.empty_prs_back,
+                Tab.ISSUES to R.id.empty_issues_back, Tab.NOTIFICATIONS to R.id.empty_notifications_back
+            ),
+            listOf(
+                R.id.overview_graph_back, R.id.page_reviews_back, R.id.page_prs_back,
+                R.id.page_issues_back, R.id.page_notifications_back, R.id.overview_no_tabs_back
+            )
+        )
+        private val PAGE_SETS = listOf(FORWARD, BACK)
+
         private val ACTIVE_TEXT = Color.parseColor("#e6edf3")
         private val INACTIVE_TEXT = Color.parseColor("#8b949e")
+        private val BADGE = Color.parseColor("#f85149")
 
         /** The tabs turned on in the app, in display order. */
         fun enabledTabs(context: Context): List<Tab> {
@@ -79,37 +152,74 @@ class OverviewWidget : AppWidgetProvider() {
             return tabs.firstOrNull { it.id == saved } ?: tabs.firstOrNull()
         }
 
-        /** Redraws every overview widget and reloads its list. */
+        private fun hasBadge(context: Context, tab: Tab) =
+            context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).getBoolean("badge_${tab.id}", false)
+
+        private fun setBadge(context: Context, tab: Tab, on: Boolean) {
+            context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean("badge_${tab.id}", on)
+                .apply()
+        }
+
+        /**
+         * Called by the worker after a refresh with the tabs that gained items:
+         * marks them with a red dot, except a tab some widget is showing already.
+         */
+        fun markNewItems(context: Context, tabIds: Collection<String>) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(ComponentName(context, OverviewWidget::class.java))
+            val shown = mutableSetOf<Tab>()
+            for (id in ids) selectedTab(context, id)?.let { shown.add(it) }
+            for (tab in tabIds.mapNotNull { Tab.byId(it) }) {
+                if (tab !in shown) setBadge(context, tab, true)
+            }
+        }
+
+        /** Redraws every overview widget and reloads its lists. */
         fun updateAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, OverviewWidget::class.java))
             if (ids.isEmpty()) return
             for (id in ids) render(context, manager, id)
-            @Suppress("DEPRECATION")
-            manager.notifyAppWidgetViewDataChanged(ids, R.id.overview_list)
+            reloadLists(manager, ids)
         }
 
-        private fun render(context: Context, manager: AppWidgetManager, appWidgetId: Int) {
-            val views = RemoteViews(context.packageName, R.layout.overview_widget)
-            GitHubContributionsWidget.applyThemeBackground(context, views, R.id.widget_container)
-            val stored = OverviewWorker.load(context)
+        private fun reloadLists(manager: AppWidgetManager, ids: IntArray) {
+            for (pages in PAGE_SETS) {
+                for (listId in pages.lists.values) {
+                    @Suppress("DEPRECATION")
+                    manager.notifyAppWidgetViewDataChanged(ids, listId)
+                }
+            }
+        }
+
+        /**
+         * The tab row: bold name, count, a red dot on tabs with new items, and the
+         * selected tab highlighted; plus the selected page. Coming from [previous],
+         * the page slides in from the side of the tab it comes from.
+         */
+        private fun applyTabs(
+            context: Context,
+            views: RemoteViews,
+            appWidgetId: Int,
+            stored: JSONObject?,
+            previous: Tab? = null
+        ) {
             val tabs = enabledTabs(context)
             val selected = selectedTab(context, appWidgetId)
 
-            // The tab row: count of each list, the selected tab highlighted
             for (tab in Tab.values()) {
                 if (tab !in tabs) {
-                    views.setViewVisibility(tab.viewId, android.view.View.GONE)
+                    views.setViewVisibility(tab.tabViewId, View.GONE)
                     continue
                 }
-                val count = OverviewWorker.section(stored, tab.id)?.optJSONArray("items")?.length()
-                views.setViewVisibility(tab.viewId, android.view.View.VISIBLE)
-                views.setTextViewText(tab.viewId, if (count == null) tab.label else "${tab.label} $count")
+                views.setViewVisibility(tab.tabViewId, View.VISIBLE)
+                views.setTextViewText(tab.tabViewId, tabLabel(context, tab, stored))
                 val active = tab == selected
-                views.setTextColor(tab.viewId, if (active) ACTIVE_TEXT else INACTIVE_TEXT)
-                views.setInt(tab.viewId, "setBackgroundResource", if (active) R.drawable.overview_tab_active else 0)
+                views.setTextColor(tab.tabViewId, if (active) ACTIVE_TEXT else INACTIVE_TEXT)
+                views.setInt(tab.tabViewId, "setBackgroundResource", if (active) R.drawable.overview_tab_active else 0)
                 views.setOnClickPendingIntent(
-                    tab.viewId,
+                    tab.tabViewId,
                     PendingIntent.getBroadcast(
                         context,
                         appWidgetId * 10 + tab.ordinal,
@@ -121,6 +231,50 @@ class OverviewWidget : AppWidgetProvider() {
                     )
                 )
             }
+            val page = selected?.ordinal ?: NO_TABS_PAGE
+            val prefs = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+            val shown = if (previous == null || selected == null || selected == previous) {
+                // A redraw: keep the set shown, nothing slides
+                PAGE_SETS.getOrElse(prefs.getInt("set_$appWidgetId", 0)) { FORWARD }
+            } else if (selected.ordinal < previous.ordinal) BACK else FORWARD
+            prefs.edit().putInt("set_$appWidgetId", PAGE_SETS.indexOf(shown)).apply()
+
+            for (pages in PAGE_SETS) {
+                // INVISIBLE rather than GONE keeps the hidden set laid out, ready to slide
+                views.setViewVisibility(pages.flipper, if (pages == shown) View.VISIBLE else View.INVISIBLE)
+                if (pages == shown && previous != null && selected != previous) {
+                    // Slides from the page shown, which is the previous one in both sets
+                    views.setDisplayedChild(pages.flipper, page)
+                } else {
+                    // Switches without an animation: an animation started on a hidden
+                    // set would wait, and play as a ghost the next time it's shown
+                    pages.pages.forEachIndexed { index, id ->
+                        views.setViewVisibility(id, if (index == page) View.VISIBLE else View.GONE)
+                    }
+                }
+            }
+        }
+
+        /** "**PRs** 4 ●": the name in bold, the count plain, a red dot for new items. */
+        private fun tabLabel(context: Context, tab: Tab, stored: JSONObject?): CharSequence {
+            val text = SpannableStringBuilder()
+            text.append(tab.label, StyleSpan(Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            OverviewWorker.section(stored, tab.id)?.optJSONArray("items")?.length()?.let { text.append(" $it") }
+            if (tab != Tab.GRAPH && hasBadge(context, tab)) {
+                val start = text.length
+                text.append("\u2002●")
+                text.setSpan(ForegroundColorSpan(BADGE), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                text.setSpan(RelativeSizeSpan(0.8f), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            return text
+        }
+
+        private fun render(context: Context, manager: AppWidgetManager, appWidgetId: Int) {
+            val views = RemoteViews(context.packageName, R.layout.overview_widget)
+            GitHubContributionsWidget.applyThemeBackground(context, views, R.id.widget_container)
+            val stored = OverviewWorker.load(context)
+            val tabs = enabledTabs(context)
+            applyTabs(context, views, appWidgetId, stored)
 
             views.setOnClickPendingIntent(
                 R.id.overview_refresh,
@@ -131,76 +285,78 @@ class OverviewWidget : AppWidgetProvider() {
                 )
             )
 
-            // The graph tab draws the graph; the others show their list
-            val showGraph = selected == Tab.GRAPH
-            views.setViewVisibility(R.id.overview_graph, if (showGraph) android.view.View.VISIBLE else android.view.View.GONE)
-            views.setViewVisibility(R.id.overview_list, if (showGraph) android.view.View.GONE else android.view.View.VISIBLE)
-            if (showGraph) {
+            // The graph page, drawn only when its tab is on
+            if (Tab.GRAPH in tabs) {
                 val options = manager.getAppWidgetOptions(appWidgetId)
                 val density = context.resources.displayMetrics.density
                 // Inside the padding, below the tab row
                 val width = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) - 12) * density).toInt()
                 val height = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180) - 12 - 34) * density).toInt()
-                try {
-                    GitHubContributionsWidget.renderGraph(
-                        context, views, R.id.widget_container, R.id.overview_grid, width, height
-                    )
-                } catch (e: Exception) {
-                    Log.e(TAG, "Drawing the graph failed", e)
-                }
                 // Tapping the graph opens the app
-                views.setOnClickPendingIntent(
-                    R.id.overview_graph,
-                    PendingIntent.getActivity(
-                        context, 0,
-                        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                    )
+                val openApp = PendingIntent.getActivity(
+                    context, 0,
+                    Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
+                for (pages in PAGE_SETS) {
+                    try {
+                        GitHubContributionsWidget.renderGraph(
+                            context, views, R.id.widget_container, pages.grid, width, height
+                        )
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Drawing the graph failed", e)
+                    }
+                    views.setOnClickPendingIntent(pages.graph, openApp)
+                }
             }
-
-            // The selected tab's list, filled by OverviewListService
-            val serviceIntent = Intent(context, OverviewListService::class.java).apply {
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-                // Makes the intent unique per widget, so each gets its own list
-                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
-            }
-            @Suppress("DEPRECATION")
-            views.setRemoteAdapter(R.id.overview_list, serviceIntent)
-            views.setEmptyView(R.id.overview_list, R.id.overview_empty)
-            views.setTextViewText(R.id.overview_empty, emptyText(context, stored, tabs, selected))
 
             // Each row fills in its own link, so the template is mutable; Android 14+
             // only allows that with an explicit target, which then opens the link
             val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-            views.setPendingIntentTemplate(
-                R.id.overview_list,
-                PendingIntent.getActivity(
-                    context, 1, Intent(context, OpenLinkActivity::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or mutable
-                )
+            val openLink = PendingIntent.getActivity(
+                context, 1, Intent(context, OpenLinkActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or mutable
             )
+
+            // One list per tab and page set, filled by OverviewListService
+            for ((set, pages) in PAGE_SETS.withIndex()) {
+                for (tab in Tab.lists) {
+                    val listId = pages.lists.getValue(tab)
+                    val emptyId = pages.empties.getValue(tab)
+                    val serviceIntent = Intent(context, OverviewListService::class.java).apply {
+                        putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                        putExtra(EXTRA_TAB, tab.id)
+                        putExtra(EXTRA_PAGE_SET, set)
+                        // Makes the intent unique per widget, tab and set, so each gets its own list
+                        data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+                    }
+                    @Suppress("DEPRECATION")
+                    views.setRemoteAdapter(listId, serviceIntent)
+                    views.setEmptyView(listId, emptyId)
+                    views.setTextViewText(emptyId, emptyText(context, stored, tab))
+                    views.setPendingIntentTemplate(listId, openLink)
+                }
+            }
 
             manager.updateAppWidget(appWidgetId, views)
         }
 
-        /** What the list area says when the selected tab has no rows. */
-        private fun emptyText(context: Context, data: JSONObject?, tabs: List<Tab>, selected: Tab?): String = when {
-            tabs.isEmpty() -> "Turn on tabs in the GitGraph app"
-            selected == Tab.GRAPH -> ""
+        /** What a tab's page says when its list is empty. */
+        private fun emptyText(context: Context, data: JSONObject?, tab: Tab): String = when {
             TokenStore.get(context).isNullOrEmpty() -> "Log in to GitGraph to see your pull requests and issues"
             data == null -> "Loading…"
             data.has("error") -> data.optString("error")
-            OverviewWorker.section(data, selected?.id) == null ->
-                "Needs the \"notifications\" scope on your token"
-            else -> when (selected) {
+            OverviewWorker.section(data, tab.id) == null -> "Needs the \"notifications\" scope on your token"
+            else -> when (tab) {
                 Tab.REVIEWS -> "No review waiting on you"
                 Tab.PRS -> "No open pull request"
                 Tab.ISSUES -> "No open issue"
                 Tab.NOTIFICATIONS -> "No unread notification"
-                else -> ""
+                Tab.GRAPH -> ""
             }
         }
+
+        fun tabExtra(intent: Intent): Tab? = Tab.byId(intent.getStringExtra(EXTRA_TAB))
     }
 
     override fun onEnabled(context: Context) {
@@ -213,7 +369,7 @@ class OverviewWidget : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         val editor = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
-        appWidgetIds.forEach { editor.remove("tab_$it") }
+        appWidgetIds.forEach { editor.remove("tab_$it").remove("set_$it") }
         editor.apply()
     }
 
@@ -226,8 +382,7 @@ class OverviewWidget : AppWidgetProvider() {
             }
         }
         // The app calls this when its settings change: reload the lists too
-        @Suppress("DEPRECATION")
-        manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.overview_list)
+        reloadLists(manager, appWidgetIds)
 
         // Also keeps the periodic refresh registered after an app update
         OverviewWorker.schedule(context)
@@ -259,15 +414,20 @@ class OverviewWidget : AppWidgetProvider() {
             }
             ACTION_SELECT_TAB -> {
                 val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-                val tab = intent.getStringExtra(EXTRA_TAB) ?: return
+                val tab = tabExtra(intent) ?: return
                 if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
+                val previous = selectedTab(context, id)
                 context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
-                    .putString("tab_$id", tab)
+                    .putString("tab_$id", tab.id)
                     .apply()
-                val manager = AppWidgetManager.getInstance(context)
-                render(context, manager, id)
-                @Suppress("DEPRECATION")
-                manager.notifyAppWidgetViewDataChanged(intArrayOf(id), R.id.overview_list)
+                // Opening a tab clears its red dot
+                setBadge(context, tab, false)
+
+                // Only the tab row and the page change: a partial update keeps the
+                // views in place, so the page switch plays its animation
+                val views = RemoteViews(context.packageName, R.layout.overview_widget)
+                applyTabs(context, views, id, OverviewWorker.load(context), previous)
+                AppWidgetManager.getInstance(context).partiallyUpdateAppWidget(id, views)
             }
         }
     }
@@ -419,9 +579,28 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             else -> Log.d(TAG, "Notifications left out: $result")
         }
 
+        markNewItems(load(applicationContext), data)
         save(applicationContext, data)
         OverviewWidget.updateAll(applicationContext)
         return Result.success()
+    }
+
+    /** Tells the widget which tabs gained items (by link) since the last refresh. */
+    private fun markNewItems(previous: JSONObject?, current: JSONObject) {
+        // The first fetch has nothing to compare with
+        if (previous == null || previous.has("error")) return
+        val sections = current.optJSONArray("sections") ?: return
+        val grown = (0 until sections.length()).map { sections.getJSONObject(it) }.filter { section ->
+            val id = section.optString("id")
+            val before = section(previous, id) ?: return@filter false
+            urls(section).any { it !in urls(before) }
+        }.map { it.optString("id") }
+        if (grown.isNotEmpty()) OverviewWidget.markNewItems(applicationContext, grown)
+    }
+
+    private fun urls(section: JSONObject): Set<String> {
+        val items = section.optJSONArray("items") ?: return emptySet()
+        return (0 until items.length()).map { items.getJSONObject(it).optString("url") }.toSet()
     }
 
     private fun nodes(connection: JSONObject?): List<JSONObject> {
@@ -540,23 +719,20 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
     }.getOrNull()
 }
 
-/** Feeds the overview widget's list with its selected tab's rows. */
+/** Feeds one tab's list of the overview widget. */
 class OverviewListService : RemoteViewsService() {
-    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = Factory(
-        applicationContext,
-        intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-    )
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory =
+        Factory(applicationContext, OverviewWidget.tabExtra(intent))
 
     private class Factory(
         private val context: Context,
-        private val appWidgetId: Int
+        private val tab: OverviewWidget.Tab?
     ) : RemoteViewsService.RemoteViewsFactory {
         private var rows: List<JSONObject> = emptyList()
 
         override fun onCreate() {}
 
         override fun onDataSetChanged() {
-            val tab = OverviewWidget.selectedTab(context, appWidgetId)
             val items = OverviewWorker.section(OverviewWorker.load(context), tab?.id)
                 ?.optJSONArray("items") ?: JSONArray()
             rows = (0 until items.length()).map { items.getJSONObject(it) }

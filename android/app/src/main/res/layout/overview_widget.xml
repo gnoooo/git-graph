@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The overview widget: tabs on top (graph, reviews, pull requests, issues,
-     notifications), and below them the selected tab's list, which scrolls.
+     notifications), and below them the selected tab's page, whose list scrolls.
      Filled by OverviewWidget.kt -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_container"
@@ -90,43 +90,271 @@
             android:contentDescription="@string/overview_refresh"/>
     </LinearLayout>
 
+    <!-- The pages, one per tab in the order of OverviewWidget.Tab. They're there
+         twice: a widget can't change its animation per tap, so the first set slides
+         toward the left (to a tab further right) and the second toward the right
+         (to a tab further left). The widget shows the set that matches the move. -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:layout_marginTop="4dp">
 
-        <LinearLayout
-            android:id="@+id/overview_graph"
+        <ViewFlipper
+            android:id="@+id/overview_flipper"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:orientation="horizontal"
-            android:gravity="center"
-            android:visibility="gone">
+            android:inAnimation="@anim/overview_tab_in"
+            android:outAnimation="@anim/overview_tab_out"
+            android:measureAllChildren="false"
+            android:animateFirstView="false">
 
             <LinearLayout
-                android:id="@+id/overview_grid"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:id="@+id/overview_graph"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
                 android:orientation="horizontal"
-                android:gravity="center"/>
-        </LinearLayout>
+                android:gravity="center">
 
-        <ListView
-            android:id="@+id/overview_list"
+                <LinearLayout
+                    android:id="@+id/overview_grid"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center"/>
+            </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/page_reviews"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_reviews"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_reviews"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/page_prs"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_prs"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_prs"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/page_issues"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_issues"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_issues"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/page_notifications"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_notifications"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_notifications"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <!-- Shown when no tab is turned on -->
+            <TextView
+                android:id="@+id/overview_no_tabs"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:padding="8dp"
+                android:text="@string/overview_no_tabs"
+                android:textColor="#8b949e"
+                android:textSize="12sp"/>
+        </ViewFlipper>
+
+        <ViewFlipper
+            android:visibility="invisible"
+            android:id="@+id/overview_flipper_back"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:divider="@null"
-            android:scrollbars="vertical"/>
+            android:inAnimation="@anim/overview_tab_in_back"
+            android:outAnimation="@anim/overview_tab_out_back"
+            android:measureAllChildren="false"
+            android:animateFirstView="false">
 
-        <TextView
-            android:id="@+id/overview_empty"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:gravity="center"
-            android:padding="8dp"
-            android:text="@string/overview_loading"
-            android:textColor="#8b949e"
-            android:textSize="12sp"/>
+            <LinearLayout
+                android:id="@+id/overview_graph_back"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="horizontal"
+                android:gravity="center">
+
+                <LinearLayout
+                    android:id="@+id/overview_grid_back"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center"/>
+            </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/page_reviews_back"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_reviews_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_reviews_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/page_prs_back"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_prs_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_prs_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/page_issues_back"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_issues_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_issues_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/page_notifications_back"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_notifications_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_notifications_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+            <!-- Shown when no tab is turned on -->
+            <TextView
+                android:id="@+id/overview_no_tabs_back"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:padding="8dp"
+                android:text="@string/overview_no_tabs"
+                android:textColor="#8b949e"
+                android:textSize="12sp"/>
+        </ViewFlipper>
     </FrameLayout>
 </LinearLayout>
