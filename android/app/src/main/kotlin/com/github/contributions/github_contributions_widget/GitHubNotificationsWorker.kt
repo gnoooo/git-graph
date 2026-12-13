@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -25,11 +26,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Polls the GitHub notification inbox (GET /notifications) and shows an Android
- * notification for every thread that became unread since the last check.
+ * Checks GitHub in the background and shows an Android notification for:
+ * - every thread that became unread in the notification inbox (GET /notifications)
+ * - every new star and fork on the repositories the user owns (GraphQL), which
+ *   the inbox doesn't report
  *
  * Runs natively so it works while the app is closed. WorkManager keeps the
  * periodic job across reboots; 15 minutes is the shortest period Android allows.
@@ -42,19 +49,30 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val PERIODIC_WORK = "github_notifications_poll"
         private const val ONE_TIME_WORK = "github_notifications_check_now"
 
-        const val CHANNEL_ID = "github_notifications"
+        private const val INBOX_CHANNEL = "github_notifications"
+        private const val STARS_CHANNEL = "github_stars"
+        private const val FORKS_CHANNEL = "github_forks"
         private const val GROUP_KEY = "com.github.contributions.GITHUB_NOTIFICATIONS"
         private const val SUMMARY_ID = 0x6E07
+
+        // Above this many new stars (or forks) in one check, show one notification for all
+        private const val MAX_SEPARATE = 5
 
         // Written by Flutter's shared_preferences, which prefixes every key with "flutter."
         private const val FLUTTER_PREFS = "FlutterSharedPreferences"
         private const val TOKEN_KEY = "flutter.github_token"
-        private const val ENABLED_KEY = "flutter.github_notifications_enabled"
+        private const val INBOX_ENABLED_KEY = "flutter.github_notifications_enabled"
+        private const val STARS_ENABLED_KEY = "flutter.github_star_notifications_enabled"
+        private const val FORKS_ENABLED_KEY = "flutter.github_fork_notifications_enabled"
 
         // The worker's own state
         private const val STATE_PREFS = "github_notifications_state"
         private const val LAST_MODIFIED_KEY = "last_modified"
         private const val LAST_SEEN_KEY = "last_seen_updated_at"
+        private const val LAST_STAR_KEY = "last_star_at"
+        private const val LAST_FORK_KEY = "last_fork_at"
+
+        private val GREEN = Color.parseColor("#238636")
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<GitHubNotificationsWorker>(15, TimeUnit.MINUTES)
@@ -78,35 +96,79 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
             val workManager = WorkManager.getInstance(context)
             workManager.cancelUniqueWork(PERIODIC_WORK)
             workManager.cancelUniqueWork(ONE_TIME_WORK)
-            // Start from a clean slate next time, so re-enabling doesn't replay old threads
+            // Start from a clean slate next time, so re-enabling doesn't replay old events
             context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        }
+
+        /**
+         * Forgets where one category stood, so that turning it back on only
+         * reports what happens from then on. [category] is inbox, stars or forks.
+         */
+        fun reset(context: Context, category: String) {
+            val keys = when (category) {
+                "inbox" -> listOf(LAST_SEEN_KEY, LAST_MODIFIED_KEY)
+                "stars" -> listOf(LAST_STAR_KEY)
+                "forks" -> listOf(LAST_FORK_KEY)
+                else -> emptyList()
+            }
+            val editor = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
+            keys.forEach { editor.remove(it) }
+            editor.apply()
         }
 
         private fun networkConstraint() = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        private fun ensureChannel(context: Context) {
+        private fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "GitHub notifications",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Issues, pull requests, mentions and reviews from your GitHub inbox"
+            val manager = context.getSystemService(NotificationManager::class.java)
+            listOf(
+                Triple(INBOX_CHANNEL, "GitHub notifications",
+                    "Issues, pull requests, mentions and reviews from your GitHub inbox"),
+                Triple(STARS_CHANNEL, "New stars", "Someone starred one of your repositories"),
+                Triple(FORKS_CHANNEL, "New forks", "Someone forked one of your repositories"),
+            ).forEach { (id, name, description) ->
+                val channel = NotificationChannel(id, name, NotificationManager.IMPORTANCE_DEFAULT)
+                channel.description = description
+                manager.createNotificationChannel(channel)
             }
-            context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
+
+        /** The current time in GitHub's timestamp format, which sorts as text. */
+        private fun nowIso(): String =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+                .apply { timeZone = TimeZone.getTimeZone("UTC") }
+                .format(Date())
     }
+
+    private val manager by lazy { NotificationManagerCompat.from(applicationContext) }
+    private var posted = 0
 
     override fun doWork(): Result {
         val flutterPrefs = applicationContext.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
-        if (!flutterPrefs.getBoolean(ENABLED_KEY, false)) return Result.success()
+        val inbox = flutterPrefs.getBoolean(INBOX_ENABLED_KEY, false)
+        val stars = flutterPrefs.getBoolean(STARS_ENABLED_KEY, false)
+        val forks = flutterPrefs.getBoolean(FORKS_ENABLED_KEY, false)
+        if (!inbox && !stars && !forks) return Result.success()
         val token = flutterPrefs.getString(TOKEN_KEY, null)
         if (token.isNullOrEmpty()) return Result.success()
 
         val state = applicationContext.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+        ensureChannels(applicationContext)
 
+        var retry = false
+        if (inbox) retry = !checkInbox(token, state)
+        if (stars || forks) retry = !checkRepoActivity(token, state, stars, forks) || retry
+
+        if (posted > 0) postSummary()
+        return if (retry) Result.retry() else Result.success()
+    }
+
+    // ---- Notification inbox ------------------------------------------------
+
+    /** Returns false when the check should be retried later. */
+    private fun checkInbox(token: String, state: SharedPreferences): Boolean {
         val connection = (URL("https://api.github.com/notifications?per_page=50")
             .openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
@@ -120,40 +182,40 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
 
         return try {
             when (val code = connection.responseCode) {
-                HttpURLConnection.HTTP_NOT_MODIFIED -> Result.success()
+                HttpURLConnection.HTTP_NOT_MODIFIED -> true
                 HttpURLConnection.HTTP_OK -> {
                     val body = connection.inputStream.bufferedReader().use { it.readText() }
                     handleThreads(JSONArray(body), state)
                     connection.getHeaderField("Last-Modified")?.let {
                         state.edit().putString(LAST_MODIFIED_KEY, it).apply()
                     }
-                    Result.success()
+                    true
                 }
                 // Bad token or missing "notifications" scope: retrying won't help
                 401, 403, 404 -> {
-                    Log.w(TAG, "GitHub refused the request ($code), check the token's scopes")
-                    Result.success()
+                    Log.w(TAG, "GitHub refused the inbox request ($code), check the token's scopes")
+                    true
                 }
                 else -> {
-                    Log.w(TAG, "GitHub answered $code, retrying later")
-                    Result.retry()
+                    Log.w(TAG, "GitHub answered $code for the inbox, retrying later")
+                    false
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Checking GitHub notifications failed", e)
-            Result.retry()
+            Log.w(TAG, "Checking the GitHub inbox failed", e)
+            false
         } finally {
             connection.disconnect()
         }
     }
 
-    // Permission is checked through areNotificationsEnabled() and notify() is guarded
-    @SuppressLint("MissingPermission")
-    private fun handleThreads(threads: JSONArray, state: android.content.SharedPreferences) {
+    private fun handleThreads(threads: JSONArray, state: SharedPreferences) {
         val lastSeen = state.getString(LAST_SEEN_KEY, null)
 
-        // GitHub's timestamps all share the "yyyy-MM-ddTHH:mm:ssZ" format, so they sort as text
-        var newest = lastSeen ?: ""
+        // GitHub's timestamps all share the "yyyy-MM-ddTHH:mm:ssZ" format, so they sort as text.
+        // The first run only records where the inbox stands, so enabling the
+        // feature doesn't fire a notification for every old unread thread.
+        var newest = lastSeen ?: nowIso()
         val fresh = mutableListOf<JSONObject>()
         for (i in 0 until threads.length()) {
             val thread = threads.getJSONObject(i)
@@ -163,83 +225,29 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
                 fresh.add(thread)
             }
         }
-
-        // The first run only records where the inbox stands, so enabling the
-        // feature doesn't fire a notification for every old unread thread
-        if (newest.isNotEmpty()) state.edit().putString(LAST_SEEN_KEY, newest).apply()
-        if (lastSeen == null || fresh.isEmpty()) return
-
-        val manager = NotificationManagerCompat.from(applicationContext)
-        if (!manager.areNotificationsEnabled()) return
-        ensureChannel(applicationContext)
+        state.edit().putString(LAST_SEEN_KEY, newest).apply()
 
         // Oldest first, so the newest ends up on top
-        for (thread in fresh.reversed()) {
-            post(manager, thread)
-        }
-        postSummary(manager, fresh.size)
+        for (thread in fresh.reversed()) postThread(thread)
     }
 
-    @SuppressLint("MissingPermission")
-    private fun post(manager: NotificationManagerCompat, thread: JSONObject) {
+    private fun postThread(thread: JSONObject) {
         val subject = thread.optJSONObject("subject") ?: JSONObject()
         val repository = thread.optJSONObject("repository") ?: JSONObject()
-        val repoName = repository.optString("full_name", "GitHub")
         val title = subject.optString("title", "New notification")
-        val reason = describeReason(thread.optString("reason"))
-        val type = describeType(subject.optString("type"))
+        val subText = listOfNotNull(
+            describeType(subject.optString("type")),
+            describeReason(thread.optString("reason"))
+        ).joinToString(" · ")
 
-        val url = webUrl(subject, repository)
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        val pendingIntent = PendingIntent.getActivity(
-            applicationContext,
-            thread.optString("id").hashCode(),
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        notify(
+            id = thread.optString("id").hashCode(),
+            channel = INBOX_CHANNEL,
+            title = repository.optString("full_name", "GitHub"),
+            text = title,
+            subText = subText.ifEmpty { null },
+            url = webUrl(subject, repository)
         )
-
-        val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(Color.parseColor("#238636"))
-            .setContentTitle(repoName)
-            .setContentText(title)
-            .setSubText(listOfNotNull(type, reason).joinToString(" · ").ifEmpty { null })
-            .setStyle(NotificationCompat.BigTextStyle().bigText(title))
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setGroup(GROUP_KEY)
-            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
-            .build()
-
-        try {
-            manager.notify(thread.optString("id").hashCode(), notification)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Notification permission missing", e)
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun postSummary(manager: NotificationManagerCompat, count: Int) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/notifications"))
-        val pendingIntent = PendingIntent.getActivity(
-            applicationContext, SUMMARY_ID, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val summary = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(Color.parseColor("#238636"))
-            .setContentTitle("GitHub")
-            .setContentText(if (count == 1) "1 new notification" else "$count new notifications")
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setGroup(GROUP_KEY)
-            .setGroupSummary(true)
-            .build()
-        try {
-            manager.notify(SUMMARY_ID, summary)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "Notification permission missing", e)
-        }
     }
 
     /** Turns the thread's API link into the page a browser should open. */
@@ -288,5 +296,249 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         "state_change" -> "State changed"
         "subscribed" -> "Watching"
         else -> null
+    }
+
+    // ---- Stars and forks on the user's repositories ------------------------
+
+    private data class RepoEvent(
+        val at: String,
+        val repo: String,
+        val repoUrl: String,
+        val who: String,
+        val url: String
+    )
+
+    /** Returns false when the check should be retried later. */
+    private fun checkRepoActivity(
+        token: String,
+        state: SharedPreferences,
+        stars: Boolean,
+        forks: Boolean
+    ): Boolean {
+        // The 100 repositories pushed to most recently; per repository, the latest
+        // 10 stars and forks, which is plenty for a check every 15 minutes
+        val query = """
+            query {
+              viewer {
+                login
+                repositories(first: 100, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
+                  nodes {
+                    nameWithOwner
+                    url
+                    stargazers(last: 10, orderBy: {field: STARRED_AT, direction: ASC}) {
+                      edges { starredAt node { login url } }
+                    }
+                    forks(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+                      nodes { createdAt url owner { login } }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val connection = (URL("https://api.github.com/graphql").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/json")
+        }
+
+        return try {
+            connection.outputStream.use {
+                it.write(JSONObject().put("query", query).toString().toByteArray())
+            }
+            when (val code = connection.responseCode) {
+                HttpURLConnection.HTTP_OK -> {
+                    val body = connection.inputStream.bufferedReader().use { it.readText() }
+                    val viewer = JSONObject(body).optJSONObject("data")?.optJSONObject("viewer")
+                    if (viewer == null) {
+                        Log.w(TAG, "GitHub's answer about stars and forks had no data")
+                        return true
+                    }
+                    handleRepoActivity(viewer, state, stars, forks)
+                    true
+                }
+                401, 403 -> {
+                    Log.w(TAG, "GitHub refused the stars and forks request ($code)")
+                    true
+                }
+                else -> {
+                    Log.w(TAG, "GitHub answered $code for stars and forks, retrying later")
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Checking stars and forks failed", e)
+            false
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun handleRepoActivity(
+        viewer: JSONObject,
+        state: SharedPreferences,
+        stars: Boolean,
+        forks: Boolean
+    ) {
+        val login = viewer.optString("login")
+        val starEvents = mutableListOf<RepoEvent>()
+        val forkEvents = mutableListOf<RepoEvent>()
+
+        val repos = viewer.optJSONObject("repositories")?.optJSONArray("nodes") ?: JSONArray()
+        for (i in 0 until repos.length()) {
+            val repo = repos.getJSONObject(i)
+            val name = repo.optString("nameWithOwner")
+            val repoUrl = repo.optString("url")
+
+            val edges = repo.optJSONObject("stargazers")?.optJSONArray("edges") ?: JSONArray()
+            for (j in 0 until edges.length()) {
+                val edge = edges.getJSONObject(j)
+                val user = edge.optJSONObject("node") ?: continue
+                // Starring your own repository isn't news
+                if (user.optString("login") == login) continue
+                starEvents.add(
+                    RepoEvent(edge.optString("starredAt"), name, repoUrl, user.optString("login"), user.optString("url"))
+                )
+            }
+
+            val forkNodes = repo.optJSONObject("forks")?.optJSONArray("nodes") ?: JSONArray()
+            for (j in 0 until forkNodes.length()) {
+                val fork = forkNodes.getJSONObject(j)
+                val owner = fork.optJSONObject("owner")?.optString("login") ?: continue
+                if (owner == login) continue
+                forkEvents.add(RepoEvent(fork.optString("createdAt"), name, repoUrl, owner, fork.optString("url")))
+            }
+        }
+
+        if (stars) {
+            val fresh = takeNew(starEvents, state, LAST_STAR_KEY)
+            if (fresh.size > MAX_SEPARATE) {
+                postBatch(fresh, STARS_CHANNEL, "stars", "stargazers", login)
+            } else {
+                fresh.forEach {
+                    notify(
+                        id = "star:${it.repo}:${it.who}".hashCode(),
+                        channel = STARS_CHANNEL,
+                        title = "New star on ${it.repo}",
+                        text = "${it.who} starred ${it.repo}",
+                        url = it.url.ifEmpty { "${it.repoUrl}/stargazers" }
+                    )
+                }
+            }
+        }
+
+        if (forks) {
+            val fresh = takeNew(forkEvents, state, LAST_FORK_KEY)
+            if (fresh.size > MAX_SEPARATE) {
+                postBatch(fresh, FORKS_CHANNEL, "forks", "forks", login)
+            } else {
+                fresh.forEach {
+                    notify(
+                        id = "fork:${it.url}".hashCode(),
+                        channel = FORKS_CHANNEL,
+                        title = "New fork of ${it.repo}",
+                        text = "${it.who} forked ${it.repo}",
+                        url = it.url.ifEmpty { "${it.repoUrl}/forks" }
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * The events newer than the last check, oldest first, and records the newest.
+     * The first run only records the current time.
+     */
+    private fun takeNew(events: List<RepoEvent>, state: SharedPreferences, key: String): List<RepoEvent> {
+        val last = state.getString(key, null)
+        var newest = last ?: nowIso()
+        events.forEach { if (it.at > newest) newest = it.at }
+        state.edit().putString(key, newest).apply()
+        if (last == null) return emptyList()
+        return events.filter { it.at > last }.sortedBy { it.at }
+    }
+
+    /** One notification for many stars or forks; [repoPage] lists them on a repository. */
+    private fun postBatch(events: List<RepoEvent>, channel: String, what: String, repoPage: String, login: String) {
+        val repos = events.map { it.repo }.distinct()
+        val where = if (repos.size == 1) repos.first() else "${repos.size} repositories"
+        notify(
+            id = "batch:$what".hashCode(),
+            channel = channel,
+            title = "${events.size} new $what on $where",
+            text = events.map { it.who }.distinct().joinToString(", "),
+            url = if (repos.size == 1) "${events.first().repoUrl}/$repoPage"
+                  else "https://github.com/$login?tab=repositories"
+        )
+    }
+
+    // ---- Posting -----------------------------------------------------------
+
+    // Permission is checked through areNotificationsEnabled() and notify() is guarded
+    @SuppressLint("MissingPermission")
+    private fun notify(
+        id: Int,
+        channel: String,
+        title: String,
+        text: String,
+        url: String,
+        subText: String? = null
+    ) {
+        if (!manager.areNotificationsEnabled()) return
+
+        val pendingIntent = PendingIntent.getActivity(
+            applicationContext,
+            id,
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(applicationContext, channel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(GREEN)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSubText(subText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setGroup(GROUP_KEY)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .build()
+
+        try {
+            manager.notify(id, notification)
+            posted++
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Notification permission missing", e)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postSummary() {
+        if (!manager.areNotificationsEnabled()) return
+        val pendingIntent = PendingIntent.getActivity(
+            applicationContext, SUMMARY_ID,
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/notifications")),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val summary = NotificationCompat.Builder(applicationContext, INBOX_CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(GREEN)
+            .setContentTitle("GitHub")
+            .setContentText(if (posted == 1) "1 new notification" else "$posted new notifications")
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setGroup(GROUP_KEY)
+            .setGroupSummary(true)
+            .build()
+        try {
+            manager.notify(SUMMARY_ID, summary)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Notification permission missing", e)
+        }
     }
 }

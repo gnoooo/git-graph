@@ -267,7 +267,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     if (confirm == true) {
-      await GitHubNotificationsService.disable();
+      await GitHubNotificationsService.disableAll();
       await GitHubService.clearCredentials();
       setState(() {
         _isConfigured = false;

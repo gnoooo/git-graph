@@ -19,7 +19,7 @@ class MainActivity: FlutterActivity() {
                 }
             }
 
-        // Turns the background check of the GitHub notification inbox on and off
+        // Turns the background check of GitHub notifications, stars and forks on and off
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gitgraph/github_notifications")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -33,6 +33,10 @@ class MainActivity: FlutterActivity() {
                     }
                     "cancel" -> {
                         GitHubNotificationsWorker.cancel(this)
+                        result.success(null)
+                    }
+                    "reset" -> {
+                        GitHubNotificationsWorker.reset(this, call.argument<String>("category") ?: "")
                         result.success(null)
                     }
                     else -> result.notImplemented()

@@ -22,7 +22,9 @@ This fork rounds the widget's cells like GitHub's own graph, stops the bottom ro
 - Tap any cell for its date and contribution count
 - Year-over-year comparison and a breakdown of your contribution activity
 - Daily reminders, with the evening one skipped once you have contributed
-- GitHub notifications on your phone: issues, pull requests, mentions, review requests and CI results from your GitHub inbox, checked about every 15 minutes
+- GitHub notifications on your phone, checked about every 15 minutes, each kind turned on separately:
+  - your GitHub inbox: issues, pull requests, mentions, review requests and CI results
+  - new stars and forks on your repositories, which the inbox doesn't report
 - Pull to refresh, with cached data shown while offline
 - Four color themes, applied to both the app and the widget
 
@@ -143,7 +145,7 @@ flutter build apk --release --android-skip-build-dependency-validation
 3. Tap **Save & Fetch Contributions**
 4. Long-press your home screen, open **Widgets**, find **GitGraph** and drag it out
 5. Resize it until it looks right
-6. Optionally, turn on **GitHub Notifications** in the app
+6. Optionally, pick what you want under **GitHub Notifications** in the app: Inbox, Stars, Forks
 
 ---
 
@@ -160,10 +162,11 @@ immediately.
 <summary><b>GitHub notifications don't arrive</b></summary>
 
 Android runs the check about every 15 minutes, and battery saving can delay it
-further. Only threads that turn up after you enabled the feature are notified, not
-the ones already unread in your inbox. Fine-grained tokens can't read
-notifications: use a classic token with the `notifications` scope. To see what the
-check does:
+further. Only what happens after you turn a kind on is notified, not the threads
+already unread in your inbox or the stars you already have. Fine-grained tokens
+can't read the inbox: use a classic token with the `notifications` scope. Stars and
+forks are checked on the 100 repositories you pushed to most recently, and need the
+`repo` scope for private ones. To see what the check does:
 
 ```bash
 adb logcat -s GitHubNotifications

@@ -7,20 +7,41 @@ import 'github_service.dart';
 /// What GitHub answered when asked for the token's notification inbox.
 enum InboxAccess { granted, missingScope, failed }
 
-/// Turns the background check of the GitHub notification inbox on and off.
+/// The kinds of GitHub notifications that can be turned on separately.
+enum GitHubNotificationCategory {
+  /// Threads from the GitHub notification inbox
+  inbox('github_notifications_enabled'),
+
+  /// New stars on the user's repositories
+  stars('github_star_notifications_enabled'),
+
+  /// New forks of the user's repositories
+  forks('github_fork_notifications_enabled');
+
+  const GitHubNotificationCategory(this.prefsKey);
+
+  // Read by the native worker with the "flutter." prefix
+  final String prefsKey;
+}
+
+/// Turns the background checks of GitHub notifications, stars and forks on and off.
 ///
-/// The check itself runs natively (GitHubNotificationsWorker.kt) every 15
-/// minutes, so notifications keep arriving while the app is closed.
+/// The checks run natively (GitHubNotificationsWorker.kt) every 15 minutes,
+/// so notifications keep arriving while the app is closed.
 class GitHubNotificationsService {
   static const MethodChannel _channel =
       MethodChannel('gitgraph/github_notifications');
 
-  // Read by the native worker as "flutter.github_notifications_enabled"
-  static const String _enabledKey = 'github_notifications_enabled';
-
-  static Future<bool> isEnabled() async {
+  static Future<bool> isEnabled(GitHubNotificationCategory category) async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_enabledKey) ?? false;
+    return prefs.getBool(category.prefsKey) ?? false;
+  }
+
+  static Future<bool> _anyEnabled() async {
+    for (final category in GitHubNotificationCategory.values) {
+      if (await isEnabled(category)) return true;
+    }
+    return false;
   }
 
   /// Checks that the saved token can read the notification inbox, which needs
@@ -51,17 +72,32 @@ class GitHubNotificationsService {
     }
   }
 
-  static Future<void> enable() async {
+  /// Turns one category on or off, and starts or stops the background check
+  /// depending on whether any category is still on.
+  static Future<void> setEnabled(
+    GitHubNotificationCategory category,
+    bool enabled,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_enabledKey, true);
-    await _channel.invokeMethod('schedule');
-    // Records where the inbox stands now, so only newer threads are notified
-    await _channel.invokeMethod('checkNow');
+    await prefs.setBool(category.prefsKey, enabled);
+
+    if (enabled) {
+      // Only what happens from now on gets notified
+      await _channel.invokeMethod('reset', {'category': category.name});
+      await _channel.invokeMethod('schedule');
+      // Records where the new category stands right away
+      await _channel.invokeMethod('checkNow');
+    } else if (!await _anyEnabled()) {
+      await _channel.invokeMethod('cancel');
+    }
   }
 
-  static Future<void> disable() async {
+  /// Turns every category off, e.g. on logout.
+  static Future<void> disableAll() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_enabledKey, false);
+    for (final category in GitHubNotificationCategory.values) {
+      await prefs.setBool(category.prefsKey, false);
+    }
     try {
       await _channel.invokeMethod('cancel');
     } catch (e) {
@@ -71,7 +107,7 @@ class GitHubNotificationsService {
 
   /// Keeps the periodic check registered, e.g. after an app update.
   static Future<void> rescheduleIfEnabled() async {
-    if (!await isEnabled()) return;
+    if (!await _anyEnabled()) return;
     try {
       await _channel.invokeMethod('schedule');
     } catch (e) {

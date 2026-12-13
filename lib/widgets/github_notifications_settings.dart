@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../services/github_notifications_service.dart';
 import '../services/notification_service.dart';
 
-/// Card that turns notifications from the GitHub inbox on and off
+/// Card that turns GitHub inbox, star and fork notifications on and off
 class GitHubNotificationsCard extends StatefulWidget {
   const GitHubNotificationsCard({super.key});
 
@@ -12,7 +12,8 @@ class GitHubNotificationsCard extends StatefulWidget {
 }
 
 class _GitHubNotificationsCardState extends State<GitHubNotificationsCard> {
-  bool _isEnabled = false;
+  final Map<GitHubNotificationCategory, bool> _enabled = {};
+  GitHubNotificationCategory? _busy;
   bool _isLoading = true;
 
   @override
@@ -22,14 +23,13 @@ class _GitHubNotificationsCardState extends State<GitHubNotificationsCard> {
   }
 
   Future<void> _loadSettings() async {
-    final enabled = await GitHubNotificationsService.isEnabled();
-    if (mounted) {
-      setState(() {
-        _isEnabled = enabled;
-        _isLoading = false;
-      });
+    for (final category in GitHubNotificationCategory.values) {
+      _enabled[category] = await GitHubNotificationsService.isEnabled(category);
     }
+    if (mounted) setState(() => _isLoading = false);
   }
+
+  bool get _anyEnabled => _enabled.values.any((enabled) => enabled);
 
   void _showMessage(String message, {bool error = false}) {
     if (!mounted) return;
@@ -42,43 +42,92 @@ class _GitHubNotificationsCardState extends State<GitHubNotificationsCard> {
     );
   }
 
-  Future<void> _toggle(bool value) async {
+  Future<void> _toggle(GitHubNotificationCategory category, bool value) async {
     HapticFeedback.lightImpact();
 
-    if (!value) {
-      setState(() => _isEnabled = false);
-      await GitHubNotificationsService.disable();
-      _showMessage('GitHub notifications disabled');
-      return;
+    if (value) {
+      final granted = await NotificationService.requestPermissions();
+      if (!granted) {
+        _showMessage('Notification permission denied. Please enable in settings.', error: true);
+        return;
+      }
     }
 
-    final granted = await NotificationService.requestPermissions();
-    if (!granted) {
-      _showMessage('Notification permission denied. Please enable in settings.', error: true);
-      return;
-    }
+    setState(() => _busy = category);
+    try {
+      if (value && category == GitHubNotificationCategory.inbox) {
+        final access = await GitHubNotificationsService.checkInboxAccess();
+        if (access != InboxAccess.granted) {
+          _showMessage(
+            access == InboxAccess.missingScope
+                ? 'Your token can\'t read notifications. Add the "notifications" scope to your classic token on GitHub.'
+                : 'Couldn\'t reach GitHub. Check your connection and try again.',
+            error: true,
+          );
+          return;
+        }
+      }
 
-    setState(() => _isLoading = true);
-    final access = await GitHubNotificationsService.checkInboxAccess();
-    if (access != InboxAccess.granted) {
-      setState(() => _isLoading = false);
-      _showMessage(
-        access == InboxAccess.missingScope
-            ? 'Your token can\'t read notifications. Log out and use a classic token with the "notifications" scope.'
-            : 'Couldn\'t reach GitHub. Check your connection and try again.',
-        error: true,
-      );
-      return;
+      await GitHubNotificationsService.setEnabled(category, value);
+      if (mounted) setState(() => _enabled[category] = value);
+    } finally {
+      if (mounted) setState(() => _busy = null);
     }
+  }
 
-    await GitHubNotificationsService.enable();
-    if (mounted) {
-      setState(() {
-        _isEnabled = true;
-        _isLoading = false;
-      });
-    }
-    _showMessage('GitHub notifications enabled');
+  Widget _buildRow({
+    required GitHubNotificationCategory category,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    final enabled = _enabled[category] ?? false;
+    return Row(
+      children: [
+        Icon(
+          icon,
+          size: 20,
+          color: enabled ? const Color(0xFF238636) : const Color(0xFF8b949e),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: const TextStyle(color: Color(0xFF8b949e), fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (_busy == category)
+          const SizedBox(
+            width: 48,
+            child: Center(
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          )
+        else
+          Switch(
+            value: enabled,
+            // One change at a time
+            onChanged: _busy == null ? (value) => _toggle(category, value) : null,
+            activeColor: const Color(0xFF238636),
+            activeTrackColor: const Color(0xFF238636).withValues(alpha: 0.5),
+          ),
+      ],
+    );
   }
 
   @override
@@ -97,8 +146,8 @@ class _GitHubNotificationsCardState extends State<GitHubNotificationsCard> {
             Row(
               children: [
                 Icon(
-                  _isEnabled ? Icons.inbox : Icons.inbox_outlined,
-                  color: _isEnabled ? const Color(0xFF238636) : const Color(0xFF8b949e),
+                  _anyEnabled ? Icons.notifications_active : Icons.notifications_outlined,
+                  color: _anyEnabled ? const Color(0xFF238636) : const Color(0xFF8b949e),
                 ),
                 const SizedBox(width: 8),
                 const Text(
@@ -109,41 +158,51 @@ class _GitHubNotificationsCardState extends State<GitHubNotificationsCard> {
                     color: Colors.white,
                   ),
                 ),
-                const Spacer(),
-                if (_isLoading)
-                  const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
-                  Switch(
-                    value: _isEnabled,
-                    onChanged: _toggle,
-                    activeColor: const Color(0xFF238636),
-                    activeTrackColor: const Color(0xFF238636).withValues(alpha: 0.5),
-                  ),
               ],
             ),
             const SizedBox(height: 8),
             const Text(
-              'Get your GitHub inbox on your phone: issues, pull requests, '
-              'mentions, review requests and CI results. Checked about every '
-              '15 minutes, tap one to open it on GitHub.',
-              style: TextStyle(
-                color: Color(0xFF8b949e),
-                fontSize: 13,
-              ),
+              'Checked about every 15 minutes, even with the app closed. '
+              'Tap a notification to open it on GitHub.',
+              style: TextStyle(color: Color(0xFF8b949e), fontSize: 13),
             ),
-            const SizedBox(height: 8),
-            const Text(
-              'Needs a classic token with the "notifications" scope.',
-              style: TextStyle(
-                color: Color(0xFF8b949e),
-                fontSize: 12,
-                fontStyle: FontStyle.italic,
+            const SizedBox(height: 16),
+            if (_isLoading)
+              const Center(child: CircularProgressIndicator(strokeWidth: 2))
+            else
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF21262d),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFF30363d)),
+                ),
+                child: Column(
+                  children: [
+                    _buildRow(
+                      category: GitHubNotificationCategory.inbox,
+                      icon: Icons.inbox_outlined,
+                      title: 'Inbox',
+                      subtitle: 'Issues, pull requests, mentions, reviews and CI. '
+                          'Needs the "notifications" token scope.',
+                    ),
+                    const Divider(color: Color(0xFF30363d), height: 8),
+                    _buildRow(
+                      category: GitHubNotificationCategory.stars,
+                      icon: Icons.star_outline,
+                      title: 'Stars',
+                      subtitle: 'Someone starred one of your repositories',
+                    ),
+                    const Divider(color: Color(0xFF30363d), height: 8),
+                    _buildRow(
+                      category: GitHubNotificationCategory.forks,
+                      icon: Icons.call_split,
+                      title: 'Forks',
+                      subtitle: 'Someone forked one of your repositories',
+                    ),
+                  ],
+                ),
               ),
-            ),
           ],
         ),
       ),
