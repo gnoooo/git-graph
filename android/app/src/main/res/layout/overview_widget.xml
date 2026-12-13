@@ -1,79 +1,123 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The overview widget: contribution graph on top, a scrolling list of PRs,
-     reviews, issues and notifications below. Filled by OverviewWidget.kt -->
+<!-- The overview widget: tabs on top (graph, reviews, pull requests, issues,
+     notifications), and below them the selected tab's list, which scrolls.
+     Filled by OverviewWidget.kt -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_container"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="@dimen/widget_padding"
+    android:padding="6dp"
     android:background="@drawable/widget_background">
 
     <LinearLayout
-        android:id="@+id/overview_header"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="30dp"
         android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:paddingStart="4dp"
-        android:paddingBottom="4dp">
+        android:gravity="center_vertical">
 
         <TextView
-            android:id="@+id/overview_title"
+            android:id="@+id/tab_graph"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_weight="1"
-            android:text="@string/overview_title"
-            android:textColor="#e6edf3"
-            android:textSize="14sp"
-            android:textStyle="bold"
+            android:layout_marginEnd="2dp"
+            android:gravity="center"
+            android:textColor="#8b949e"
+            android:textSize="12sp"
             android:maxLines="1"
-            android:ellipsize="end"/>
+            android:ellipsize="end"
+            android:visibility="gone"/>
 
         <TextView
-            android:id="@+id/overview_updated"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:id="@+id/tab_reviews"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginEnd="2dp"
+            android:gravity="center"
             android:textColor="#8b949e"
-            android:textSize="11sp"
-            android:maxLines="1"/>
+            android:textSize="12sp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone"/>
+
+        <TextView
+            android:id="@+id/tab_prs"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginEnd="2dp"
+            android:gravity="center"
+            android:textColor="#8b949e"
+            android:textSize="12sp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone"/>
+
+        <TextView
+            android:id="@+id/tab_issues"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginEnd="2dp"
+            android:gravity="center"
+            android:textColor="#8b949e"
+            android:textSize="12sp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone"/>
+
+        <TextView
+            android:id="@+id/tab_notifications"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginEnd="2dp"
+            android:gravity="center"
+            android:textColor="#8b949e"
+            android:textSize="12sp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone"/>
 
         <ImageView
             android:id="@+id/overview_refresh"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:padding="6dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:padding="5dp"
             android:src="@drawable/ic_refresh"
             android:contentDescription="@string/overview_refresh"/>
-    </LinearLayout>
-
-    <LinearLayout
-        android:id="@+id/overview_graph"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center">
-
-        <LinearLayout
-            android:id="@+id/overview_grid"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center"/>
     </LinearLayout>
 
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="4dp">
+
+        <LinearLayout
+            android:id="@+id/overview_graph"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="horizontal"
+            android:gravity="center"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/overview_grid"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center"/>
+        </LinearLayout>
 
         <ListView
             android:id="@+id/overview_list"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:divider="@null"
-            android:scrollbars="none"/>
+            android:scrollbars="vertical"/>
 
         <TextView
             android:id="@+id/overview_empty"

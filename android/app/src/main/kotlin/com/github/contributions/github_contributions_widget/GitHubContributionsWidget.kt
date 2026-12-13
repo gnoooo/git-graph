@@ -110,6 +110,28 @@ class GitHubContributionsWidget : AppWidgetProvider() {
             return MATERIAL_YOU_COLOR_RES.map { context.getColor(it) }.toIntArray()
         }
 
+        /** The color theme picked in the app: 0 Green, 1 Blue, 2 Yellow, 3 Material You. */
+        fun currentTheme(context: Context): Int {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            for (key in WIDGET_DATA_KEYS) {
+                val json = prefs.getString(key, null) ?: continue
+                val theme = runCatching { JSONObject(json).optInt("colorTheme", -1) }.getOrDefault(-1)
+                if (theme >= 0) return theme
+            }
+            return prefs.getInt("flutter.widget_color_theme", prefs.getInt("widget_color_theme", 0))
+        }
+
+        /** Tints [containerId]'s background with the wallpaper's colors under Material You. */
+        fun applyThemeBackground(context: Context, views: RemoteViews, containerId: Int) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+            // Launchers reuse the existing views on update, so clear the tint otherwise
+            if (currentTheme(context) == THEME_MATERIAL_YOU) {
+                views.setColorStateList(containerId, "setBackgroundTintList", MATERIAL_YOU_BACKGROUND_RES)
+            } else {
+                views.setColorStateList(containerId, "setBackgroundTintList", null as ColorStateList?)
+            }
+        }
+
         /**
          * Draws the contribution graph into [gridId], sized to fit [availableWidth] x
          * [availableHeight] pixels, and tints [containerId] for the Material You theme.

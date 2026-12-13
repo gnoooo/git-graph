@@ -13,6 +13,15 @@ class WidgetService {
   static const String overviewWidgetName = 'OverviewWidget';
   static const String _androidPackage = 'com.github.contributions.github_contributions_widget';
 
+  /// Redraws the overview widget, e.g. after its tabs changed in the app
+  static Future<void> refreshOverviewWidget() async {
+    await HomeWidget.updateWidget(
+      name: overviewWidgetName,
+      androidName: overviewWidgetName,
+      qualifiedAndroidName: '$_androidPackage.$overviewWidgetName',
+    );
+  }
+
   /// Redraws both home screen widgets: the classic graph and the overview
   static Future<void> _refreshWidgets() async {
     for (final name in [androidWidgetName, overviewWidgetName]) {

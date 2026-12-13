@@ -10,7 +10,6 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.text.format.DateFormat
 import android.util.Log
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
@@ -27,86 +26,140 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
-import java.util.Date
 import java.util.concurrent.TimeUnit
 
 /**
- * The overview widget: the contribution graph on top and, below it, a list that
- * scrolls vertically with the user's open pull requests, the reviews waiting on
- * them, their issues and their unread notifications. Each row opens on GitHub.
+ * The overview widget: a row of tabs (contribution graph, review requests, the
+ * user's pull requests, issues, unread notifications) and, below them, the
+ * selected tab's list, which scrolls vertically. Each row opens on GitHub.
  *
- * OverviewWorker fetches the list every 30 minutes and on the refresh button;
- * OverviewListService turns the stored result into the list's rows.
+ * Which tabs show is set in the app. Each widget remembers its selected tab.
+ * OverviewWorker fetches the lists every 30 minutes and on the refresh button;
+ * OverviewListService shows the selected tab's list.
  */
 class OverviewWidget : AppWidgetProvider() {
+
+    /** A tab: its id (also the worker's section id), label and the view showing it. */
+    enum class Tab(val id: String, val label: String, val viewId: Int, val enabledByDefault: Boolean) {
+        GRAPH("graph", "Graph", R.id.tab_graph, false),
+        REVIEWS("reviews", "Reviews", R.id.tab_reviews, true),
+        PRS("prs", "PRs", R.id.tab_prs, true),
+        ISSUES("issues", "Issues", R.id.tab_issues, true),
+        NOTIFICATIONS("notifications", "Notifs", R.id.tab_notifications, true);
+
+        // Set in the app's "Overview widget" card, through Flutter's shared_preferences
+        val prefsKey get() = "flutter.overview_tab_$id"
+    }
 
     companion object {
         private const val TAG = "OverviewWidget"
         private const val ACTION_REFRESH = "com.github.contributions.OVERVIEW_REFRESH"
+        private const val ACTION_SELECT_TAB = "com.github.contributions.OVERVIEW_SELECT_TAB"
+        private const val EXTRA_TAB = "tab"
+        private const val FLUTTER_PREFS = "FlutterSharedPreferences"
+        private const val STATE_PREFS = "gitgraph_overview_tabs"
 
         // Refresh when the widget is shown with data older than this
         private const val STALE_AFTER_MS = 15 * 60 * 1000L
+
+        private val ACTIVE_TEXT = Color.parseColor("#e6edf3")
+        private val INACTIVE_TEXT = Color.parseColor("#8b949e")
+
+        /** The tabs turned on in the app, in display order. */
+        fun enabledTabs(context: Context): List<Tab> {
+            val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
+            return Tab.values().filter { prefs.getBoolean(it.prefsKey, it.enabledByDefault) }
+        }
+
+        /** The widget's selected tab, or the first one turned on (null if none is). */
+        fun selectedTab(context: Context, appWidgetId: Int): Tab? {
+            val tabs = enabledTabs(context)
+            val saved = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+                .getString("tab_$appWidgetId", null)
+            return tabs.firstOrNull { it.id == saved } ?: tabs.firstOrNull()
+        }
 
         /** Redraws every overview widget and reloads its list. */
         fun updateAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, OverviewWidget::class.java))
             if (ids.isEmpty()) return
-            for (id in ids) render(context, manager, id, manager.getAppWidgetOptions(id))
+            for (id in ids) render(context, manager, id)
             @Suppress("DEPRECATION")
             manager.notifyAppWidgetViewDataChanged(ids, R.id.overview_list)
         }
 
-        private fun render(
-            context: Context,
-            manager: AppWidgetManager,
-            appWidgetId: Int,
-            options: Bundle,
-            refreshing: Boolean = false
-        ) {
+        private fun render(context: Context, manager: AppWidgetManager, appWidgetId: Int) {
             val views = RemoteViews(context.packageName, R.layout.overview_widget)
+            GitHubContributionsWidget.applyThemeBackground(context, views, R.id.widget_container)
+            val stored = OverviewWorker.load(context)
+            val tabs = enabledTabs(context)
+            val selected = selectedTab(context, appWidgetId)
 
-            // The graph, in up to a third of the height, like the classic widget
-            val resources = context.resources
-            val density = resources.displayMetrics.density
-            val padding = 2 * resources.getDimensionPixelSize(R.dimen.widget_padding)
-            val width = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) * density).toInt() - padding
-            val height = (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180) * density).toInt() - padding
-            try {
-                GitHubContributionsWidget.renderGraph(
-                    context, views, R.id.widget_container, R.id.overview_grid, width, height / 3
+            // The tab row: count of each list, the selected tab highlighted
+            for (tab in Tab.values()) {
+                if (tab !in tabs) {
+                    views.setViewVisibility(tab.viewId, android.view.View.GONE)
+                    continue
+                }
+                val count = OverviewWorker.section(stored, tab.id)?.optJSONArray("items")?.length()
+                views.setViewVisibility(tab.viewId, android.view.View.VISIBLE)
+                views.setTextViewText(tab.viewId, if (count == null) tab.label else "${tab.label} $count")
+                val active = tab == selected
+                views.setTextColor(tab.viewId, if (active) ACTIVE_TEXT else INACTIVE_TEXT)
+                views.setInt(tab.viewId, "setBackgroundResource", if (active) R.drawable.overview_tab_active else 0)
+                views.setOnClickPendingIntent(
+                    tab.viewId,
+                    PendingIntent.getBroadcast(
+                        context,
+                        appWidgetId * 10 + tab.ordinal,
+                        Intent(context, OverviewWidget::class.java)
+                            .setAction(ACTION_SELECT_TAB)
+                            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                            .putExtra(EXTRA_TAB, tab.id),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
                 )
-            } catch (e: Exception) {
-                Log.e(TAG, "Drawing the graph failed", e)
             }
 
-            // Tapping the title or the graph opens the app
-            val openApp = PendingIntent.getActivity(
-                context, 0,
-                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            views.setOnClickPendingIntent(
+                R.id.overview_refresh,
+                PendingIntent.getBroadcast(
+                    context, 0,
+                    Intent(context, OverviewWidget::class.java).setAction(ACTION_REFRESH),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
             )
-            views.setOnClickPendingIntent(R.id.overview_title, openApp)
-            views.setOnClickPendingIntent(R.id.overview_graph, openApp)
 
-            val refresh = PendingIntent.getBroadcast(
-                context, 0,
-                Intent(context, OverviewWidget::class.java).setAction(ACTION_REFRESH),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.overview_refresh, refresh)
-
-            val stored = OverviewWorker.load(context)
-            views.setTextViewText(
-                R.id.overview_updated,
-                when {
-                    refreshing -> "Refreshing…"
-                    stored != null -> DateFormat.getTimeFormat(context).format(Date(stored.optLong("updatedAt")))
-                    else -> ""
+            // The graph tab draws the graph; the others show their list
+            val showGraph = selected == Tab.GRAPH
+            views.setViewVisibility(R.id.overview_graph, if (showGraph) android.view.View.VISIBLE else android.view.View.GONE)
+            views.setViewVisibility(R.id.overview_list, if (showGraph) android.view.View.GONE else android.view.View.VISIBLE)
+            if (showGraph) {
+                val options = manager.getAppWidgetOptions(appWidgetId)
+                val density = context.resources.displayMetrics.density
+                // Inside the padding, below the tab row
+                val width = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) - 12) * density).toInt()
+                val height = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180) - 12 - 34) * density).toInt()
+                try {
+                    GitHubContributionsWidget.renderGraph(
+                        context, views, R.id.widget_container, R.id.overview_grid, width, height
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "Drawing the graph failed", e)
                 }
-            )
+                // Tapping the graph opens the app
+                views.setOnClickPendingIntent(
+                    R.id.overview_graph,
+                    PendingIntent.getActivity(
+                        context, 0,
+                        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+            }
 
-            // The scrolling list, filled by OverviewListService
+            // The selected tab's list, filled by OverviewListService
             val serviceIntent = Intent(context, OverviewListService::class.java).apply {
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 // Makes the intent unique per widget, so each gets its own list
@@ -115,7 +168,7 @@ class OverviewWidget : AppWidgetProvider() {
             @Suppress("DEPRECATION")
             views.setRemoteAdapter(R.id.overview_list, serviceIntent)
             views.setEmptyView(R.id.overview_list, R.id.overview_empty)
-            views.setTextViewText(R.id.overview_empty, emptyText(context, stored))
+            views.setTextViewText(R.id.overview_empty, emptyText(context, stored, tabs, selected))
 
             // Each row fills in its own link, so the template is mutable; Android 14+
             // only allows that with an explicit target, which then opens the link
@@ -131,12 +184,22 @@ class OverviewWidget : AppWidgetProvider() {
             manager.updateAppWidget(appWidgetId, views)
         }
 
-        /** What the list area says when there are no rows. */
-        private fun emptyText(context: Context, data: JSONObject?): String = when {
+        /** What the list area says when the selected tab has no rows. */
+        private fun emptyText(context: Context, data: JSONObject?, tabs: List<Tab>, selected: Tab?): String = when {
+            tabs.isEmpty() -> "Turn on tabs in the GitGraph app"
+            selected == Tab.GRAPH -> ""
             TokenStore.get(context).isNullOrEmpty() -> "Log in to GitGraph to see your pull requests and issues"
             data == null -> "Loading…"
             data.has("error") -> data.optString("error")
-            else -> "All clear: nothing open, nothing unread"
+            OverviewWorker.section(data, selected?.id) == null ->
+                "Needs the \"notifications\" scope on your token"
+            else -> when (selected) {
+                Tab.REVIEWS -> "No review waiting on you"
+                Tab.PRS -> "No open pull request"
+                Tab.ISSUES -> "No open issue"
+                Tab.NOTIFICATIONS -> "No unread notification"
+                else -> ""
+            }
         }
     }
 
@@ -148,14 +211,24 @@ class OverviewWidget : AppWidgetProvider() {
         OverviewWorker.cancel(context)
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val editor = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
+        appWidgetIds.forEach { editor.remove("tab_$it") }
+        editor.apply()
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
         for (id in appWidgetIds) {
             try {
-                render(context, manager, id, manager.getAppWidgetOptions(id))
+                render(context, manager, id)
             } catch (e: Exception) {
                 Log.e(TAG, "Updating the overview widget failed", e)
             }
         }
+        // The app calls this when its settings change: reload the lists too
+        @Suppress("DEPRECATION")
+        manager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.overview_list)
+
         // Also keeps the periodic refresh registered after an app update
         OverviewWorker.schedule(context)
         val data = OverviewWorker.load(context)
@@ -171,7 +244,7 @@ class OverviewWidget : AppWidgetProvider() {
         newOptions: Bundle
     ) {
         try {
-            render(context, manager, appWidgetId, newOptions)
+            render(context, manager, appWidgetId)
         } catch (e: Exception) {
             Log.e(TAG, "Resizing the overview widget failed", e)
         }
@@ -179,20 +252,31 @@ class OverviewWidget : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_REFRESH) {
-            GitHubContributionsWidget.performHapticFeedback(context)
-            val manager = AppWidgetManager.getInstance(context)
-            for (id in manager.getAppWidgetIds(ComponentName(context, OverviewWidget::class.java))) {
-                render(context, manager, id, manager.getAppWidgetOptions(id), refreshing = true)
+        when (intent.action) {
+            ACTION_REFRESH -> {
+                GitHubContributionsWidget.performHapticFeedback(context)
+                OverviewWorker.refreshNow(context)
             }
-            OverviewWorker.refreshNow(context)
+            ACTION_SELECT_TAB -> {
+                val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                val tab = intent.getStringExtra(EXTRA_TAB) ?: return
+                if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
+                context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE).edit()
+                    .putString("tab_$id", tab)
+                    .apply()
+                val manager = AppWidgetManager.getInstance(context)
+                render(context, manager, id)
+                @Suppress("DEPRECATION")
+                manager.notifyAppWidgetViewDataChanged(intArrayOf(id), R.id.overview_list)
+            }
         }
     }
 }
 
 /**
  * Fetches what the overview widget lists and stores it as JSON:
- * {"updatedAt": ms, "sections": [{"title", "items": [{"title", "detail", "status", "color", "url"}]}]}
+ * {"updatedAt": ms, "sections": [{"id", "items": [{"title", "detail", "status", "color", "url"}]}]}
+ * with one section per tab: reviews, prs, issues, notifications.
  */
 class OverviewWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
 
@@ -230,6 +314,13 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         fun cancel(context: Context) {
             WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK)
             WorkManager.getInstance(context).cancelUniqueWork(ONE_TIME_WORK)
+        }
+
+        /** The stored section for a tab id, or null if it wasn't fetched. */
+        fun section(data: JSONObject?, id: String?): JSONObject? {
+            val sections = data?.optJSONArray("sections") ?: return null
+            return (0 until sections.length()).map { sections.getJSONObject(it) }
+                .firstOrNull { it.optString("id") == id }
         }
 
         fun load(context: Context): JSONObject? =
@@ -298,12 +389,12 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 val login = viewer.optString("login")
 
                 val reviews = nodes(result.value.optJSONObject("reviews")).map { pullRequestItem(it, showAuthor = true) }
-                addSection(sections, "Review requests", reviews)
+                addSection(sections, "reviews", reviews)
 
                 val mine = nodes(viewer.optJSONObject("pullRequests")).map { pullRequestItem(it, showAuthor = false) }
-                addSection(sections, "My pull requests", mine)
+                addSection(sections, "prs", mine)
 
-                addSection(sections, "Issues", issueItems(result.value, viewer, login))
+                addSection(sections, "issues", issueItems(result.value, viewer, login))
             }
             is GitHubApi.Result.Refused -> {
                 Log.w(TAG, "GitHub refused the overview request: ${result.reason}")
@@ -323,7 +414,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             is GitHubApi.Result.Ok -> {
                 val threads = result.value
                 val items = (0 until threads.length()).map { notificationItem(threads.getJSONObject(it)) }
-                addSection(sections, "Unread notifications", items)
+                addSection(sections, "notifications", items)
             }
             else -> Log.d(TAG, "Notifications left out: $result")
         }
@@ -339,9 +430,9 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         return (0 until array.length()).mapNotNull { array.optJSONObject(it) }.filter { it.has("url") }
     }
 
-    private fun addSection(sections: JSONArray, title: String, items: List<JSONObject>) {
-        if (items.isEmpty()) return
-        sections.put(JSONObject().put("title", title).put("items", JSONArray(items.take(MAX_ITEMS))))
+    /** Adds a tab's list, even empty: a missing section means it couldn't be fetched. */
+    private fun addSection(sections: JSONArray, id: String, items: List<JSONObject>) {
+        sections.put(JSONObject().put("id", id).put("items", JSONArray(items.take(MAX_ITEMS))))
     }
 
     private fun item(title: String, detail: String, status: String, color: Int, url: String) =
@@ -449,26 +540,26 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
     }.getOrNull()
 }
 
-/** Feeds the overview widget's list from what OverviewWorker stored. */
+/** Feeds the overview widget's list with its selected tab's rows. */
 class OverviewListService : RemoteViewsService() {
-    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = Factory(applicationContext)
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = Factory(
+        applicationContext,
+        intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+    )
 
-    private class Factory(private val context: Context) : RemoteViewsService.RemoteViewsFactory {
-        // A section title, or an item (JSON) under it
-        private var rows: List<Any> = emptyList()
+    private class Factory(
+        private val context: Context,
+        private val appWidgetId: Int
+    ) : RemoteViewsService.RemoteViewsFactory {
+        private var rows: List<JSONObject> = emptyList()
 
         override fun onCreate() {}
 
         override fun onDataSetChanged() {
-            val sections = OverviewWorker.load(context)?.optJSONArray("sections") ?: JSONArray()
-            val built = mutableListOf<Any>()
-            for (i in 0 until sections.length()) {
-                val section = sections.getJSONObject(i)
-                val items = section.optJSONArray("items") ?: JSONArray()
-                built.add("${section.optString("title")} · ${items.length()}")
-                for (j in 0 until items.length()) built.add(items.getJSONObject(j))
-            }
-            rows = built
+            val tab = OverviewWidget.selectedTab(context, appWidgetId)
+            val items = OverviewWorker.section(OverviewWorker.load(context), tab?.id)
+                ?.optJSONArray("items") ?: JSONArray()
+            rows = (0 until items.length()).map { items.getJSONObject(it) }
         }
 
         override fun onDestroy() {
@@ -478,24 +569,19 @@ class OverviewListService : RemoteViewsService() {
         override fun getCount() = rows.size
 
         override fun getViewAt(position: Int): RemoteViews {
-            val row = rows.getOrNull(position)
-            if (row is JSONObject) {
-                val views = RemoteViews(context.packageName, R.layout.overview_item)
-                views.setTextViewText(R.id.item_title, row.optString("title"))
-                views.setTextViewText(R.id.item_detail, row.optString("detail"))
-                views.setTextViewText(R.id.item_status, row.optString("status"))
-                views.setTextColor(R.id.item_status, row.optInt("color", Color.GRAY))
-                views.setOnClickFillInIntent(R.id.item_row, Intent().setData(Uri.parse(row.optString("url"))))
-                return views
-            }
-            return RemoteViews(context.packageName, R.layout.overview_section).apply {
-                setTextViewText(R.id.section_title, row?.toString() ?: "")
-            }
+            val views = RemoteViews(context.packageName, R.layout.overview_item)
+            val row = rows.getOrNull(position) ?: return views
+            views.setTextViewText(R.id.item_title, row.optString("title"))
+            views.setTextViewText(R.id.item_detail, row.optString("detail"))
+            views.setTextViewText(R.id.item_status, row.optString("status"))
+            views.setTextColor(R.id.item_status, row.optInt("color", Color.GRAY))
+            views.setOnClickFillInIntent(R.id.item_row, Intent().setData(Uri.parse(row.optString("url"))))
+            return views
         }
 
         override fun getLoadingView(): RemoteViews? = null
 
-        override fun getViewTypeCount() = 2
+        override fun getViewTypeCount() = 1
 
         override fun getItemId(position: Int) = position.toLong()
 

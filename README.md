@@ -18,16 +18,18 @@ This fork rounds the widget's cells like GitHub's own graph, stops the bottom ro
 
 **Overview widget**
 
-A second, larger widget for a global view: the contribution graph on top, and below
-it a list you scroll vertically, grouped into sections:
+A second, larger widget for a global view, organized in tabs. Tap a tab to switch
+to it; its list scrolls:
 
-- review requests waiting on you
-- your open pull requests, with their CI and review state
-- issues assigned to you and open issues on your repositories
-- your unread notifications, when the token has the `notifications` scope
+- **Reviews**: pull requests waiting for your review
+- **PRs**: your open pull requests, with their CI and review state
+- **Issues**: assigned to you, and open on your repositories
+- **Notifs**: your unread notifications, when the token has the `notifications` scope
+- **Graph**: your contribution graph, off by default since the classic widget shows it
 
-Each row opens on GitHub. The list refreshes every 30 minutes, or with the button in
-its corner.
+Each tab shows its count, and each row opens on GitHub. Pick the tabs in the app's
+**Overview Widget** card. The lists refresh every 30 minutes, or with the button next
+to the tabs.
 
 **App**
 

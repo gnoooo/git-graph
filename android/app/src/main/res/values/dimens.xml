@@ -11,4 +11,6 @@
     <dimen name="widget_cell_medium_margin">1dp</dimen>
     <dimen name="widget_cell_large">12dp</dimen>
     <dimen name="widget_cell_large_margin">1.5dp</dimen>
+    <!-- Overview widget: each page holds as many rows of this height as fit -->
+    <dimen name="overview_row_height">36dp</dimen>
 </resources>

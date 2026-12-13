@@ -12,6 +12,7 @@ import '../widgets/shimmer_skeleton.dart';
 import '../widgets/year_comparison.dart';
 import '../widgets/reminder_settings.dart';
 import '../widgets/github_notifications_settings.dart';
+import '../widgets/overview_widget_settings.dart';
 import '../widgets/activity_summary.dart';
 import '../widgets/connectivity_banner.dart';
 
@@ -353,6 +354,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     const ReminderSettingsCard(),
                     const SizedBox(height: 16),
                     const GitHubNotificationsCard(),
+                    const SizedBox(height: 16),
+                    const OverviewWidgetSettingsCard(),
                     const SizedBox(height: 16),
                     _buildWidgetInstructions(),
                   ],
