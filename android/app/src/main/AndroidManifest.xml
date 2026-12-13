@@ -60,6 +60,14 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/overview_widget_info"/>
         </receiver>
+        <!-- Opens the link of a tapped overview row (see OpenLinkActivity.kt) -->
+        <activity
+            android:name=".OpenLinkActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
         <service
             android:name=".OverviewListService"
             android:permission="android.permission.BIND_REMOTEVIEWS"

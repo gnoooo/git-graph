@@ -117,12 +117,13 @@ class OverviewWidget : AppWidgetProvider() {
             views.setEmptyView(R.id.overview_list, R.id.overview_empty)
             views.setTextViewText(R.id.overview_empty, emptyText(context, stored))
 
-            // Each row fills in its own link
+            // Each row fills in its own link, so the template is mutable; Android 14+
+            // only allows that with an explicit target, which then opens the link
             val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             views.setPendingIntentTemplate(
                 R.id.overview_list,
                 PendingIntent.getActivity(
-                    context, 1, Intent(Intent.ACTION_VIEW),
+                    context, 1, Intent(context, OpenLinkActivity::class.java),
                     PendingIntent.FLAG_UPDATE_CURRENT or mutable
                 )
             )
