@@ -624,7 +624,7 @@ private const val CI_CHANNEL = "github_ci_failures"
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
             id,
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)),
+            OpenLinkActivity.viewIntent(applicationContext, Uri.parse(url)),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(applicationContext, channel)
@@ -653,7 +653,7 @@ private const val CI_CHANNEL = "github_ci_failures"
         if (!manager.areNotificationsEnabled()) return
         val pendingIntent = PendingIntent.getActivity(
             applicationContext, SUMMARY_ID,
-            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/notifications")),
+            OpenLinkActivity.viewIntent(applicationContext, Uri.parse("https://github.com/notifications")),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val summary = NotificationCompat.Builder(applicationContext, INBOX_CHANNEL)

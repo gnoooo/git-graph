@@ -59,6 +59,7 @@ class OverviewWidget : AppWidgetProvider() {
         val enabledByDefault: Boolean
     ) {
         GRAPH("graph", "Graph", false),
+
         // Pull requests waiting on the user; the id predates the name
         REVIEWS("reviews", "Incoming", true),
         PRS("prs", "PRs", true),
@@ -323,7 +324,10 @@ class OverviewWidget : AppWidgetProvider() {
                 val density = context.resources.displayMetrics.density
                 // Inside the padding, between the tab row and the footer
                 val width = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) - 12) * density).toInt()
-                val height = ((options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180) - 12 - 34 - 16) * density).toInt()
+                val height = ((options.getInt(
+                    AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,
+                    180
+                ) - 12 - 34 - 16) * density).toInt()
                 // Tapping the graph opens the app
                 val openApp = PendingIntent.getActivity(
                     context, 0,
@@ -466,6 +470,7 @@ class OverviewWidget : AppWidgetProvider() {
                 GitHubContributionsWidget.performHapticFeedback(context)
                 OverviewWorker.refreshNow(context)
             }
+
             ACTION_SELECT_TAB -> {
                 val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
                 val tab = tabExtra(intent) ?: return
@@ -635,6 +640,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 addSection(sections, "issues", issueItems(result.value, viewer, login))
                 addSection(sections, "repos", repositoryItems(viewer))
             }
+
             is GitHubApi.Result.Refused -> {
                 Log.w(TAG, "GitHub refused the overview request: ${result.reason}")
                 return keepLastWithError(
@@ -645,6 +651,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                     }
                 )
             }
+
             is GitHubApi.Result.Failed -> {
                 Log.w(TAG, "Fetching the overview failed: ${result.reason}")
                 if (runAttemptCount < 3) return Result.retry()
@@ -659,6 +666,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 val items = (0 until threads.length()).map { notificationItem(threads.getJSONObject(it)) }
                 addSection(sections, "notifications", items)
             }
+
             else -> Log.d(TAG, "Notifications left out: $result")
         }
 
@@ -770,7 +778,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                     "private".takeIf { repo.optBoolean("isPrivate") },
                     "fork".takeIf { repo.optBoolean("isFork") },
                     age(repo.optString("pushedAt"))?.let { "pushed $it ago" }
-                ).joinToString(" · ")
+                ).joinToString(" › ")
                 // The language, in its GitHub color
                 val color = language?.optString("color")
                     ?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: GREY
@@ -915,17 +923,25 @@ class OverviewListService : RemoteViewsService() {
             views.setTextViewText(R.id.item_detail, detailText(row))
             views.setTextViewText(R.id.item_status, row.optString("status"))
             views.setTextColor(R.id.item_status, row.optInt("color", Color.GRAY))
-            views.setOnClickFillInIntent(R.id.item_row, Intent().setData(Uri.parse(row.optString("link").ifEmpty { row.optString("url") })))
+            views.setOnClickFillInIntent(
+                R.id.item_row,
+                Intent().setData(Uri.parse(row.optString("link").ifEmpty { row.optString("url") }))
+            )
             return views
         }
 
         /** The detail line, ended by the CI's colored dot and word when there is one. */
         private fun detailText(row: JSONObject): CharSequence {
             val ci = row.optString("ci").takeIf { it.isNotEmpty() } ?: return row.optString("detail")
-            val text = SpannableStringBuilder(row.optString("detail")).append(" · ")
+            val text = SpannableStringBuilder(row.optString("detail")).append(" › ")
             val start = text.length
             text.append("● ").append(ci)
-            text.setSpan(ForegroundColorSpan(row.optInt("ciColor", Color.GRAY)), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(
+                ForegroundColorSpan(row.optInt("ciColor", Color.GRAY)),
+                start,
+                start + 1,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
             return text
         }
 
