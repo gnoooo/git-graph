@@ -81,6 +81,20 @@
             android:ellipsize="end"
             android:visibility="gone"/>
 
+
+        <TextView
+            android:id="@+id/tab_repos"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginEnd="2dp"
+            android:gravity="center"
+            android:textColor="#8b949e"
+            android:textSize="12sp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="gone"/>
+
         <ImageView
             android:id="@+id/overview_refresh"
             android:layout_width="28dp"
@@ -216,6 +230,30 @@
                     android:textSize="12sp"/>
             </FrameLayout>
 
+
+            <FrameLayout
+                android:id="@+id/page_repos"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_repos"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_repos"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
             <!-- Shown when no tab is turned on -->
             <TextView
                 android:id="@+id/overview_no_tabs"
@@ -336,6 +374,30 @@
 
                 <TextView
                     android:id="@+id/empty_notifications_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:padding="8dp"
+                    android:text="@string/overview_loading"
+                    android:textColor="#8b949e"
+                    android:textSize="12sp"/>
+            </FrameLayout>
+
+
+            <FrameLayout
+                android:id="@+id/page_repos_back"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent">
+
+                <ListView
+                    android:id="@+id/list_repos_back"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:divider="@null"
+                    android:scrollbars="vertical"/>
+
+                <TextView
+                    android:id="@+id/empty_repos_back"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
                     android:gravity="center"

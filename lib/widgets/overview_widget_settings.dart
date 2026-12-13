@@ -20,13 +20,15 @@ class OverviewTab {
 const overviewTabs = [
   OverviewTab('graph', 'Graph', 'Your contribution graph, if you don\'t use the classic widget',
       Icons.grid_on, false),
-  OverviewTab('reviews', 'Reviews', 'Pull requests waiting for your review', Icons.rate_review_outlined, true),
+  OverviewTab('reviews', 'Incoming', 'Pull requests on your repositories, and review requests',
+      Icons.move_to_inbox_outlined, true),
   OverviewTab('prs', 'Pull requests', 'Your open pull requests, with CI and review state',
       Icons.call_merge, true),
   OverviewTab('issues', 'Issues', 'Assigned to you, and open on your repositories',
       Icons.adjust, true),
   OverviewTab('notifications', 'Notifications', 'Unread notifications. Needs the "notifications" token scope',
       Icons.inbox_outlined, true),
+  OverviewTab('repos', 'Repositories', 'Your repositories, most recently pushed first', Icons.book_outlined, false),
 ];
 
 /// Card that picks the tabs of the overview widget

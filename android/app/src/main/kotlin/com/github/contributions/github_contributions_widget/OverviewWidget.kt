@@ -58,10 +58,12 @@ class OverviewWidget : AppWidgetProvider() {
         val enabledByDefault: Boolean
     ) {
         GRAPH("graph", "Graph", R.id.tab_graph, false),
-        REVIEWS("reviews", "Reviews", R.id.tab_reviews, true),
+        // Pull requests waiting on the user; the id predates the name
+        REVIEWS("reviews", "Incoming", R.id.tab_reviews, true),
         PRS("prs", "PRs", R.id.tab_prs, true),
         ISSUES("issues", "Issues", R.id.tab_issues, true),
-        NOTIFICATIONS("notifications", "Notifs", R.id.tab_notifications, true);
+        NOTIFICATIONS("notifications", "Notifs", R.id.tab_notifications, true),
+        REPOS("repos", "Repos", R.id.tab_repos, false);
 
         // Set in the app's "Overview widget" card, through Flutter's shared_preferences
         val prefsKey get() = "flutter.overview_tab_$id"
@@ -97,7 +99,7 @@ class OverviewWidget : AppWidgetProvider() {
         private const val STATE_PREFS = "gitgraph_overview_tabs"
 
         // The page shown when no tab is turned on, after the tabs' pages
-        private const val NO_TABS_PAGE = 5
+        private const val NO_TABS_PAGE = 6
 
         // Refresh when the widget is shown with data older than this
         private const val STALE_AFTER_MS = 15 * 60 * 1000L
@@ -106,30 +108,36 @@ class OverviewWidget : AppWidgetProvider() {
             R.id.overview_flipper, R.id.overview_graph, R.id.overview_grid,
             mapOf(
                 Tab.REVIEWS to R.id.list_reviews, Tab.PRS to R.id.list_prs,
-                Tab.ISSUES to R.id.list_issues, Tab.NOTIFICATIONS to R.id.list_notifications
+                Tab.ISSUES to R.id.list_issues, Tab.NOTIFICATIONS to R.id.list_notifications,
+                Tab.REPOS to R.id.list_repos
             ),
             mapOf(
                 Tab.REVIEWS to R.id.empty_reviews, Tab.PRS to R.id.empty_prs,
-                Tab.ISSUES to R.id.empty_issues, Tab.NOTIFICATIONS to R.id.empty_notifications
+                Tab.ISSUES to R.id.empty_issues, Tab.NOTIFICATIONS to R.id.empty_notifications,
+                Tab.REPOS to R.id.empty_repos
             ),
             listOf(
                 R.id.overview_graph, R.id.page_reviews, R.id.page_prs,
-                R.id.page_issues, R.id.page_notifications, R.id.overview_no_tabs
+                R.id.page_issues, R.id.page_notifications, R.id.page_repos,
+                R.id.overview_no_tabs
             )
         )
         private val BACK = Pages(
             R.id.overview_flipper_back, R.id.overview_graph_back, R.id.overview_grid_back,
             mapOf(
                 Tab.REVIEWS to R.id.list_reviews_back, Tab.PRS to R.id.list_prs_back,
-                Tab.ISSUES to R.id.list_issues_back, Tab.NOTIFICATIONS to R.id.list_notifications_back
+                Tab.ISSUES to R.id.list_issues_back, Tab.NOTIFICATIONS to R.id.list_notifications_back,
+                Tab.REPOS to R.id.list_repos_back
             ),
             mapOf(
                 Tab.REVIEWS to R.id.empty_reviews_back, Tab.PRS to R.id.empty_prs_back,
-                Tab.ISSUES to R.id.empty_issues_back, Tab.NOTIFICATIONS to R.id.empty_notifications_back
+                Tab.ISSUES to R.id.empty_issues_back, Tab.NOTIFICATIONS to R.id.empty_notifications_back,
+                Tab.REPOS to R.id.empty_repos_back
             ),
             listOf(
                 R.id.overview_graph_back, R.id.page_reviews_back, R.id.page_prs_back,
-                R.id.page_issues_back, R.id.page_notifications_back, R.id.overview_no_tabs_back
+                R.id.page_issues_back, R.id.page_notifications_back, R.id.page_repos_back,
+                R.id.overview_no_tabs_back
             )
         )
         private val PAGE_SETS = listOf(FORWARD, BACK)
@@ -348,10 +356,11 @@ class OverviewWidget : AppWidgetProvider() {
             data.has("error") -> data.optString("error")
             OverviewWorker.section(data, tab.id) == null -> "Needs the \"notifications\" scope on your token"
             else -> when (tab) {
-                Tab.REVIEWS -> "No review waiting on you"
+                Tab.REVIEWS -> "No pull request waiting on you"
                 Tab.PRS -> "No open pull request"
                 Tab.ISSUES -> "No open issue"
                 Tab.NOTIFICATIONS -> "No unread notification"
+                Tab.REPOS -> "No repository"
                 Tab.GRAPH -> ""
             }
         }
@@ -517,8 +526,15 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 }
                 repositories(first: 30, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
                   nodes {
+                    name url pushedAt isArchived isPrivate isFork stargazerCount
+                    primaryLanguage { name color }
+                    openIssues: issues(states: OPEN) { totalCount }
+                    openPullRequests: pullRequests(states: OPEN) { totalCount }
                     issues(states: OPEN, first: 5, orderBy: {field: UPDATED_AT, direction: DESC}) {
                       nodes { ...IssueFields }
+                    }
+                    pullRequests(states: OPEN, first: 5, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                      nodes { ...PrFields }
                     }
                   }
                 }
@@ -548,13 +564,14 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 val viewer = result.value.optJSONObject("viewer") ?: JSONObject()
                 val login = viewer.optString("login")
 
-                val reviews = nodes(result.value.optJSONObject("reviews")).map { pullRequestItem(it, showAuthor = true) }
-                addSection(sections, "reviews", reviews)
+                // Kept as "reviews", the tab's id since before it listed more
+                addSection(sections, "reviews", incomingItems(result.value, viewer, login))
 
                 val mine = nodes(viewer.optJSONObject("pullRequests")).map { pullRequestItem(it, showAuthor = false) }
                 addSection(sections, "prs", mine)
 
                 addSection(sections, "issues", issueItems(result.value, viewer, login))
+                addSection(sections, "repos", repositoryItems(viewer))
             }
             is GitHubApi.Result.Refused -> {
                 Log.w(TAG, "GitHub refused the overview request: ${result.reason}")
@@ -622,7 +639,46 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             .put("color", color)
             .put("url", url)
 
-    private fun pullRequestItem(pr: JSONObject, showAuthor: Boolean): JSONObject {
+    /**
+     * What waits on the user: pull requests others opened on their repositories,
+     * and those where their review is requested, most recent first.
+     */
+    private fun incomingItems(data: JSONObject, viewer: JSONObject, login: String): List<JSONObject> {
+        val requested = nodes(data.optJSONObject("reviews"))
+        val onMyRepos = nodes(viewer.optJSONObject("repositories"))
+            .flatMap { nodes(it.optJSONObject("pullRequests")) }
+            .filter { it.optJSONObject("author")?.optString("login") != login }
+        val requestedUrls = requested.map { it.optString("url") }.toSet()
+
+        return (requested + onMyRepos)
+            .distinctBy { it.optString("url") }
+            .sortedByDescending { it.optString("updatedAt") }
+            .map { pullRequestItem(it, showAuthor = true, reviewRequested = it.optString("url") in requestedUrls) }
+    }
+
+    /** The user's repositories, most recently pushed first, archived ones left out. */
+    private fun repositoryItems(viewer: JSONObject): List<JSONObject> =
+        nodes(viewer.optJSONObject("repositories"))
+            .filter { !it.optBoolean("isArchived") }
+            .map { repo ->
+                val prs = repo.optJSONObject("openPullRequests")?.optInt("totalCount") ?: 0
+                val issues = repo.optJSONObject("openIssues")?.optInt("totalCount") ?: 0
+                val detail = listOfNotNull(
+                    "★ ${repo.optInt("stargazerCount")}",
+                    prs.takeIf { it > 0 }?.let { if (it == 1) "1 PR" else "$it PRs" },
+                    issues.takeIf { it > 0 }?.let { if (it == 1) "1 issue" else "$it issues" },
+                    "private".takeIf { repo.optBoolean("isPrivate") },
+                    "fork".takeIf { repo.optBoolean("isFork") },
+                    age(repo.optString("pushedAt"))?.let { "pushed $it ago" }
+                ).joinToString(" · ")
+                // The language, in its GitHub color
+                val language = repo.optJSONObject("primaryLanguage")
+                val color = language?.optString("color")
+                    ?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: GREY
+                item(repo.optString("name"), detail, language?.optString("name") ?: "", color, repo.optString("url"))
+            }
+
+    private fun pullRequestItem(pr: JSONObject, showAuthor: Boolean, reviewRequested: Boolean = false): JSONObject {
         val repo = pr.optJSONObject("repository")?.optString("nameWithOwner") ?: ""
         val author = pr.optJSONObject("author")?.optString("login")
         val ci = pr.optJSONObject("commits")?.optJSONArray("nodes")?.optJSONObject(0)
@@ -639,6 +695,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 color = partColor
             }
         }
+        if (reviewRequested) add("Review requested", YELLOW, 3)
         if (pr.optBoolean("isDraft")) add("Draft", GREY, 1)
         when (ci) {
             "SUCCESS" -> add("✓ CI", GREEN, 2)
@@ -648,7 +705,8 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         when (pr.optString("reviewDecision")) {
             "APPROVED" -> add("Approved", GREEN, 2)
             "CHANGES_REQUESTED" -> add("Changes requested", RED, 4)
-            "REVIEW_REQUIRED" -> add("Review required", GREY, 1)
+            // Already said when the review is the user's
+            "REVIEW_REQUIRED" -> if (!reviewRequested) add("Review required", GREY, 1)
         }
 
         val detail = listOfNotNull(
