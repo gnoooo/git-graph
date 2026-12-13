@@ -778,7 +778,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                     "private".takeIf { repo.optBoolean("isPrivate") },
                     "fork".takeIf { repo.optBoolean("isFork") },
                     age(repo.optString("pushedAt"))?.let { "pushed $it ago" }
-                ).joinToString(" › ")
+                ).joinToString(" | ")
                 // The language, in its GitHub color
                 val color = language?.optString("color")
                     ?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: GREY
@@ -828,7 +828,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             author?.takeIf { showAuthor }?.let { "by $it" },
             age(pr.optString("updatedAt"))
         ).joinToString(" · ")
-        return item(pr.optString("title"), detail, parts.joinToString(" · "), color, pr.optString("url"))
+        return item(pr.optString("title"), detail, parts.joinToString(" | "), color, pr.optString("url"))
     }
 
     /** Issues assigned to the user, then open issues on their own repositories. */
@@ -933,7 +933,7 @@ class OverviewListService : RemoteViewsService() {
         /** The detail line, ended by the CI's colored dot and word when there is one. */
         private fun detailText(row: JSONObject): CharSequence {
             val ci = row.optString("ci").takeIf { it.isNotEmpty() } ?: return row.optString("detail")
-            val text = SpannableStringBuilder(row.optString("detail")).append(" › ")
+            val text = SpannableStringBuilder(row.optString("detail")).append(" | ")
             val start = text.length
             text.append("● ").append(ci)
             text.setSpan(
