@@ -31,7 +31,7 @@ to it: the page slides in from the side of that tab, and its list scrolls:
 Each tab shows its count, and a red dot when a refresh brings new items, or a
 repository's CI starts failing, until you open it. Each row opens on GitHub. Pick the tabs in the app's **Overview Widget**
 card, and drag them by their handle to set their order. The lists refresh every
-30 minutes, or with the button next to the tabs. Under them, the widget shows when
+30 minutes by default, or with the button next to the tabs. Under them, the widget shows when
 they were last updated, or in red why the last refresh failed, keeping the last lists.
 
 **App**
@@ -46,6 +46,10 @@ they were last updated, or in red why the last refresh failed, keeping the last 
   - new followers
   - the CI failing on the default branch of one of your repositories, once per commit
 - Pull to refresh, with cached data shown while offline
+- Auto refresh of the widgets, and of the app while open, every 15 minutes to 6 hours
+  or never. Nothing is fetched while the phone sleeps or is locked: a refresh that
+  came due waits for the phone to be unlocked. The contribution graph refreshes this
+  way too, without opening the app
 - Four color themes, applied to both the app and the widget
 
 > [!NOTE]

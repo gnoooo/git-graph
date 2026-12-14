@@ -96,8 +96,20 @@ object GitHubApi {
         }
     }
 
-    /** Lists the user's unread notification threads (needs the "notifications" scope). */
-    fun unreadNotifications(token: String, perPage: Int = 50): Result<JSONArray> {
+    /** One answer to [unreadNotifications]. */
+    class NotificationsPage(
+        // Null when nothing changed since the time given
+        val threads: JSONArray?,
+        // To give back next time, to learn whether anything changed
+        val lastModified: String?
+    )
+
+    /**
+     * Lists the user's unread notification threads (needs the "notifications" scope).
+     * With [ifModifiedSince], from the last page, an unchanged inbox answers with no
+     * threads, which doesn't count against the rate limit.
+     */
+    fun unreadNotifications(token: String, perPage: Int = 50, ifModifiedSince: String? = null): Result<NotificationsPage> {
         val connection = (URL("https://api.github.com/notifications?per_page=$perPage")
             .openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
@@ -105,11 +117,17 @@ object GitHubApi {
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            ifModifiedSince?.let { setRequestProperty("If-Modified-Since", it) }
         }
         return try {
             when (val code = connection.responseCode) {
-                HttpURLConnection.HTTP_OK ->
-                    Result.Ok(JSONArray(connection.inputStream.bufferedReader().use { it.readText() }))
+                HttpURLConnection.HTTP_OK -> Result.Ok(
+                    NotificationsPage(
+                        JSONArray(connection.inputStream.bufferedReader().use { it.readText() }),
+                        connection.getHeaderField("Last-Modified")
+                    )
+                )
+                HttpURLConnection.HTTP_NOT_MODIFIED -> Result.Ok(NotificationsPage(null, ifModifiedSince))
                 401, 403, 404 -> Result.Refused("HTTP $code")
                 else -> Result.Failed("HTTP $code")
             }
@@ -120,6 +138,7 @@ object GitHubApi {
             connection.disconnect()
         }
     }
+
 
     /** Turns a notification thread's API link into the page a browser should open. */
     fun threadWebUrl(thread: JSONObject): String {

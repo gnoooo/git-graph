@@ -23,7 +23,7 @@ class WidgetService {
   }
 
   /// Redraws both home screen widgets: the classic graph and the overview
-  static Future<void> _refreshWidgets() async {
+  static Future<void> redrawWidgets() async {
     for (final name in [androidWidgetName, overviewWidgetName]) {
       await HomeWidget.updateWidget(
         name: name,
@@ -37,21 +37,18 @@ class WidgetService {
   static Future<void> updateWidget() async {
     try {
       // Fetch latest contributions
-      final data = await GitHubService.fetchContributions();
-      
-      // Prepare data for widget
-      await _saveWidgetData(data);
-      
-      // Update the widget
-      await _refreshWidgets();
+      await updateWidgetWith(await GitHubService.fetchContributions());
     } catch (e) {
       // Try to use cached data
       final cachedData = await GitHubService.getCachedData();
-      if (cachedData != null) {
-        await _saveWidgetData(cachedData);
-        await _refreshWidgets();
-      }
+      if (cachedData != null) await updateWidgetWith(cachedData);
     }
+  }
+
+  /// Shows contribution data the app just fetched, without asking GitHub again
+  static Future<void> updateWidgetWith(ContributionData data) async {
+    await _saveWidgetData(data);
+    await redrawWidgets();
   }
 
   /// Save contribution data for widget consumption
@@ -111,7 +108,7 @@ class WidgetService {
     final cachedData = await GitHubService.getCachedData();
     if (cachedData != null) {
       await _saveWidgetData(cachedData);
-      await _refreshWidgets();
+      await redrawWidgets();
     }
   }
 }

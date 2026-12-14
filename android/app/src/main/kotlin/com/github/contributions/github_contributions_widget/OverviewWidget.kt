@@ -110,9 +110,6 @@ class OverviewWidget : AppWidgetProvider() {
             R.id.tab_slot_3, R.id.tab_slot_4, R.id.tab_slot_5
         )
 
-        // Refresh when the widget is shown with data older than this
-        private const val STALE_AFTER_MS = 15 * 60 * 1000L
-
         private val FORWARD = Pages(
             R.id.overview_flipper, R.id.overview_graph, R.id.overview_grid,
             mapOf(
@@ -415,14 +412,23 @@ class OverviewWidget : AppWidgetProvider() {
         }
 
         fun tabExtra(intent: Intent): Tab? = Tab.byId(intent.getStringExtra(EXTRA_TAB))
+
+        /** Whether a placed overview widget has its Graph tab on. */
+        fun showsGraph(context: Context): Boolean {
+            val ids = AppWidgetManager.getInstance(context)
+                .getAppWidgetIds(ComponentName(context, OverviewWidget::class.java))
+            return ids.isNotEmpty() && Tab.GRAPH in enabledTabs(context)
+        }
     }
 
     override fun onEnabled(context: Context) {
-        OverviewWorker.schedule(context)
+        AutoRefresh.schedule(context)
     }
 
     override fun onDisabled(context: Context) {
         OverviewWorker.cancel(context)
+        // Stops the automatic refresh if no widget is left
+        AutoRefresh.schedule(context)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -442,11 +448,14 @@ class OverviewWidget : AppWidgetProvider() {
         // The app calls this when its settings change: reload the lists too
         reloadLists(manager, appWidgetIds)
 
-        // Also keeps the periodic refresh registered after an app update
-        OverviewWorker.schedule(context)
-        val data = OverviewWorker.load(context)
-        if (data == null || System.currentTimeMillis() - data.optLong("updatedAt") > STALE_AFTER_MS) {
+        // Also keeps the automatic refresh registered after an app update, or after
+        // its interval changed in the app
+        OverviewWorker.dropLegacySchedule(context)
+        AutoRefresh.schedule(context)
+        if (OverviewWorker.load(context) == null) {
             OverviewWorker.refreshNow(context)
+        } else {
+            AutoRefresh.refreshIfDue(context)
         }
     }
 
@@ -468,7 +477,9 @@ class OverviewWidget : AppWidgetProvider() {
         when (intent.action) {
             ACTION_REFRESH -> {
                 GitHubContributionsWidget.performHapticFeedback(context)
-                OverviewWorker.refreshNow(context)
+                // Everything the widgets show, which restarts the automatic refresh's countdown
+                AutoRefresh.markRefreshed(context)
+                AutoRefresh.refreshWidgets(context)
             }
 
             ACTION_SELECT_TAB -> {
@@ -512,13 +523,9 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         private val YELLOW = Color.parseColor("#d29922")
         private val GREY = Color.parseColor("#8b949e")
 
-        fun schedule(context: Context) {
-            val request = PeriodicWorkRequestBuilder<OverviewWorker>(30, TimeUnit.MINUTES)
-                .setConstraints(networkConstraint())
-                .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                PERIODIC_WORK, ExistingPeriodicWorkPolicy.KEEP, request
-            )
+        /** Removes the fixed 30-minute refresh of earlier versions, which AutoRefresh replaced. */
+        fun dropLegacySchedule(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK)
         }
 
         fun refreshNow(context: Context) {
@@ -659,18 +666,29 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             }
         }
 
-        // Needs the "notifications" scope; without it the section is simply left out
-        when (val result = GitHubApi.unreadNotifications(token, MAX_ITEMS)) {
+        // Needs the "notifications" scope; without it the section is simply left out.
+        // Asked only if it changed since the last refresh: GitHub doesn't count the
+        // "not modified" answer against the rate limit
+        val previous = load(applicationContext)
+        val previousNotifications = section(previous, "notifications")
+        val since = previous?.optString("notificationsModified")?.ifEmpty { null }
+            ?.takeIf { previousNotifications != null }
+        when (val result = GitHubApi.unreadNotifications(token, MAX_ITEMS, since)) {
             is GitHubApi.Result.Ok -> {
-                val threads = result.value
-                val items = (0 until threads.length()).map { notificationItem(threads.getJSONObject(it)) }
-                addSection(sections, "notifications", items)
+                val page = result.value
+                if (page.threads == null) {
+                    sections.put(previousNotifications)
+                } else {
+                    val items = (0 until page.threads.length()).map { notificationItem(page.threads.getJSONObject(it)) }
+                    addSection(sections, "notifications", items)
+                }
+                page.lastModified?.let { data.put("notificationsModified", it) }
             }
 
             else -> Log.d(TAG, "Notifications left out: $result")
         }
 
-        markNewItems(load(applicationContext), data)
+        markNewItems(previous, data)
         save(applicationContext, data)
         OverviewWidget.updateAll(applicationContext)
         return Result.success()

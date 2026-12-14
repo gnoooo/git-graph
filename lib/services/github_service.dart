@@ -272,11 +272,18 @@ class GitHubService {
     }
 
     final currentYear = DateTime.now().year;
-    final yearlyData = <int, int>{};
+    // A past year's total no longer changes: only the current year, and past
+    // years not fetched yet, are asked for
+    final cached = await getCachedYearlyData() ?? {};
+    final yearlyData = <int, int>{
+      for (final entry in cached.entries)
+        if (entry.key < currentYear && entry.key > currentYear - yearsToFetch) entry.key: entry.value,
+    };
 
     try {
       for (int i = 0; i < yearsToFetch; i++) {
         final year = currentYear - i;
+        if (yearlyData.containsKey(year)) continue;
         final response = await http.post(
           Uri.parse(_baseUrl),
           headers: {

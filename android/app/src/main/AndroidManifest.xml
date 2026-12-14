@@ -12,7 +12,7 @@
     
     <application
         android:label="@string/app_name"
-        android:name="${applicationName}"
+        android:name=".GitGraphApplication"
         android:icon="@mipmap/ic_launcher"
         android:enableOnBackInvokedCallback="true">
         

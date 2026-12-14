@@ -3,6 +3,7 @@ package com.github.contributions.github_contributions_widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -104,6 +105,18 @@ class GitHubContributionsWidget : AppWidgetProvider() {
             Triple(R.layout.widget_cell_small, R.dimen.widget_cell_small, R.dimen.widget_cell_small_margin)
         )
         
+        /** Redraws every classic widget, e.g. after the graph was fetched in the background. */
+        fun updateAll(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(ComponentName(context, GitHubContributionsWidget::class.java))
+            if (ids.isEmpty()) return
+            context.sendBroadcast(
+                Intent(context, GitHubContributionsWidget::class.java)
+                    .setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+            )
+        }
+
         /** Material You level colors (empty, level 1-4), or null before Android 12 */
         fun getMaterialYouColors(context: Context): IntArray? {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
@@ -291,6 +304,14 @@ class GitHubContributionsWidget : AppWidgetProvider() {
                 Log.e(TAG, "Error updating widget", e)
             }
         }
+        // Keeps the automatic refresh registered, and refreshes if it's due
+        AutoRefresh.schedule(context)
+        AutoRefresh.refreshIfDue(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        // Stops the automatic refresh if no widget is left
+        AutoRefresh.schedule(context)
     }
 
     override fun onAppWidgetOptionsChanged(

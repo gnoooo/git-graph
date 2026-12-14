@@ -13,6 +13,8 @@ import '../widgets/year_comparison.dart';
 import '../widgets/reminder_settings.dart';
 import '../widgets/github_notifications_settings.dart';
 import '../widgets/overview_widget_settings.dart';
+import '../widgets/auto_refresh_settings.dart';
+import 'dart:async';
 import '../widgets/activity_summary.dart';
 import '../widgets/connectivity_banner.dart';
 
@@ -23,7 +25,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _usernameController = TextEditingController();
   final _tokenController = TextEditingController();
   
@@ -42,11 +44,44 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoadingActivitySummary = false;
   int _selectedActivityYear = DateTime.now().year;
 
+  // While the app is open, checks each minute whether the auto refresh is due
+  Timer? _autoRefreshTimer;
+  DateTime? _lastFetch;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadColorTheme();
     _loadSavedData();
+    _startAutoRefresh();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Back on screen: refresh if it came due meanwhile, then keep checking
+      _refreshIfDue();
+      _startAutoRefresh();
+    } else if (state == AppLifecycleState.paused) {
+      // Nothing is fetched while the app isn't on screen
+      _autoRefreshTimer?.cancel();
+      _autoRefreshTimer = null;
+    }
+  }
+
+  void _startAutoRefresh() {
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) => _refreshIfDue());
+  }
+
+  Future<void> _refreshIfDue() async {
+    if (!_isConfigured || _isLoading || _lastFetch == null) return;
+    final minutes = await autoRefreshMinutes();
+    if (minutes <= 0) return;
+    if (DateTime.now().difference(_lastFetch!) >= Duration(minutes: minutes)) {
+      await _fetchContributions();
+    }
   }
 
   Future<void> _loadColorTheme() async {
@@ -68,6 +103,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoRefreshTimer?.cancel();
     _usernameController.dispose();
     _tokenController.dispose();
     super.dispose();
@@ -99,14 +136,8 @@ class _HomeScreenState extends State<HomeScreen> {
           });
         }
         
-        // Then fetch fresh data
+        // Then fetch fresh data, along with the yearly totals and the activity summary
         await _fetchContributions();
-        
-        // Fetch yearly data for year-over-year comparison
-        await _fetchYearlyContributions();
-        
-        // Fetch activity summary
-        await _fetchActivitySummary();
       }
     } catch (e) {
       setState(() => _errorMessage = e.toString());
@@ -133,8 +164,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _isConfigured = true;
       });
       
-      // Update the widget
-      await WidgetService.updateWidget();
+      _lastFetch = DateTime.now();
+
+      // Update the widget with what was just fetched
+      await WidgetService.updateWidgetWith(data);
       
       // Update evening notification based on today's contributions
       // If user has already contributed today, cancel the evening reminder
@@ -356,6 +389,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     const GitHubNotificationsCard(),
                     const SizedBox(height: 16),
                     const OverviewWidgetSettingsCard(),
+                    const SizedBox(height: 16),
+                    const AutoRefreshSettingsCard(),
                     const SizedBox(height: 16),
                     _buildWidgetInstructions(),
                   ],
