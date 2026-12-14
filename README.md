@@ -161,6 +161,10 @@ flutter pub get
 flutter build apk --release --android-skip-build-dependency-validation
 ```
 
+Or let `build.sh` do it: `./build.sh install` builds the APK and installs it on a
+phone connected over adb, `--test` runs the analyzer and the tests first, and
+`--help` lists the rest.
+
 > [!NOTE]
 > The Android build uses Gradle 9.5, Android Gradle Plugin 9.3.1 and Kotlin 2.4.20,
 > the versions Flutter 3.50 is tested with, and needs JDK 17 or newer.
