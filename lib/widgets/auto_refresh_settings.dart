@@ -23,15 +23,49 @@ class AutoRefreshSettingsCard extends StatefulWidget {
   State<AutoRefreshSettingsCard> createState() => _AutoRefreshSettingsCardState();
 }
 
-class _AutoRefreshSettingsCardState extends State<AutoRefreshSettingsCard> {
+class _AutoRefreshSettingsCardState extends State<AutoRefreshSettingsCard> with WidgetsBindingObserver {
+  static const _channel = MethodChannel('gitgraph/auto_refresh');
+
   int? _minutes;
+
+  /// Whether the app is exempt from battery optimization, which lets the refreshes
+  /// run while Android's battery saver is on; null until known.
+  bool? _unrestricted;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     autoRefreshMinutes().then((value) {
       if (mounted) setState(() => _minutes = value);
     });
+    _checkUnrestricted();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Back from Android's prompt or settings, which may have changed it
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkUnrestricted();
+  }
+
+  Future<void> _checkUnrestricted() async {
+    try {
+      final value = await _channel.invokeMethod<bool>('isUnrestricted');
+      if (mounted) setState(() => _unrestricted = value);
+    } on PlatformException {
+      // Unknown: no warning
+    }
+  }
+
+  Future<void> _requestUnrestricted() async {
+    HapticFeedback.lightImpact();
+    await _channel.invokeMethod('requestUnrestricted');
   }
 
   Future<void> _select(int minutes) async {
@@ -96,6 +130,34 @@ class _AutoRefreshSettingsCardState extends State<AutoRefreshSettingsCard> {
                     ),
                 ],
               ),
+            if (_unrestricted == false && (_minutes ?? 0) > 0) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                decoration: BoxDecoration(
+                  color: const Color(0x1Fd29922),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: const Color(0x66d29922)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.battery_saver, color: Color(0xFFd29922), size: 20),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'While battery saver is on, Android stops the background refreshes, '
+                        'and the GitHub notifications, until the phone charges.',
+                        style: TextStyle(color: Color(0xFFc9d1d9), fontSize: 12),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _requestUnrestricted,
+                      child: const Text('Allow', style: TextStyle(color: Color(0xFF58a6ff))),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),

@@ -1,14 +1,19 @@
 package com.github.contributions.github_contributions_widget
 
+import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.Application
 import android.app.KeyguardManager
 import android.appwidget.AppWidgetManager
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -19,6 +24,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -110,15 +116,42 @@ object AutoRefresh {
     }
 
     /**
-     * A due refresh found the phone asleep: checks again a few minutes on. Android
-     * holds this check back while the phone sleeps, and runs it soon after it wakes.
+     * A due refresh found the phone asleep or locked: checks again a few minutes on,
+     * and again after that, until the phone is unlocked. Android holds these checks
+     * back while the phone sleeps, and they fetch nothing until it is unlocked.
+     *
+     * [fromRecheck] is true when the recheck itself found the phone still asleep: the
+     * next one then follows it, since the one that is running would keep a new one out.
      */
-    fun checkOnWake(context: Context) {
+    fun checkOnWake(context: Context, fromRecheck: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<AutoRefreshWorker>()
             .setInitialDelay(2, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(workDataOf(AutoRefreshWorker.RECHECK to true))
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(ON_WAKE_WORK, ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            ON_WAKE_WORK,
+            if (fromRecheck) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    /**
+     * The app is exempt from battery optimization ("Unrestricted" battery use), so
+     * Android's battery saver doesn't hold back its background checks.
+     */
+    fun isUnrestricted(context: Context): Boolean =
+        context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+
+    /** Opens Android's own prompt to exempt the app from battery optimization. */
+    @SuppressLint("BatteryLife")
+    fun requestUnrestricted(activity: Activity) {
+        val prompt = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${activity.packageName}"))
+        try {
+            activity.startActivity(prompt)
+        } catch (e: ActivityNotFoundException) {
+            // No such prompt on this phone: the list where it can be set by hand
+            activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
     }
 
     private fun hasWidgets(context: Context): Boolean {
@@ -141,8 +174,14 @@ object AutoRefresh {
 }
 
 class AutoRefreshWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    companion object {
+        const val RECHECK = "recheck"
+    }
+
     override fun doWork(): Result {
-        if (!AutoRefresh.refreshIfDue(applicationContext)) AutoRefresh.checkOnWake(applicationContext)
+        if (!AutoRefresh.refreshIfDue(applicationContext)) {
+            AutoRefresh.checkOnWake(applicationContext, fromRecheck = inputData.getBoolean(RECHECK, false))
+        }
         return Result.success()
     }
 }

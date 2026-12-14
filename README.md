@@ -49,7 +49,9 @@ they were last updated, or in red why the last refresh failed, keeping the last 
 - Auto refresh of the widgets, and of the app while open, every 15 minutes to 6 hours
   or never. Nothing is fetched while the phone sleeps or is locked: a refresh that
   came due waits for the phone to be unlocked. The contribution graph refreshes this
-  way too, without opening the app
+  way too, without opening the app. Battery saver stops background work until the
+  phone charges, unless the app is allowed to run unrestricted: the Auto Refresh card
+  offers it
 - Four color themes, applied to both the app and the widget
 
 > [!NOTE]

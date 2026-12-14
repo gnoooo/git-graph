@@ -63,5 +63,18 @@ class MainActivity: FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Whether Android's battery saver may hold back the background refreshes, and the request to exempt the app
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gitgraph/auto_refresh")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isUnrestricted" -> result.success(AutoRefresh.isUnrestricted(this))
+                    "requestUnrestricted" -> {
+                        AutoRefresh.requestUnrestricted(this)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 }
