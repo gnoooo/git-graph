@@ -38,9 +38,13 @@ import java.util.concurrent.TimeUnit
  * - every new star and fork on the repositories the user owns (GraphQL), which
  *   the inbox doesn't report
  * - every new follower
+ * - the CI starting to fail on the default branch of one of the user's repositories
  *
  * Runs natively so it works while the app is closed. WorkManager keeps the
  * periodic job across reboots; 15 minutes is the shortest period Android allows.
+ * The inbox and the CI are checked each time; stars, forks and followers, which
+ * aren't urgent, once an hour. Everything GraphQL is asked in a single query, and
+ * the inbox and the CI are shared with the overview widget, which fetches them too.
  */
 class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
     Worker(context, params) {
@@ -54,9 +58,7 @@ class GitHubNotificationsWorker(context: Context, params: WorkerParameters) :
         private const val STARS_CHANNEL = "github_stars"
         private const val FORKS_CHANNEL = "github_forks"
         private const val FOLLOWERS_CHANNEL = "github_followers"
-private const val CI_CHANNEL = "github_ci_failures"
-        private const val GROUP_KEY = "com.github.contributions.GITHUB_NOTIFICATIONS"
-        private const val SUMMARY_ID = 0x6E07
+        private const val CI_CHANNEL = "github_ci_failures"
 
         // Above this many new stars (or forks) in one check, show one notification for all
         private const val MAX_SEPARATE = 5
@@ -78,11 +80,16 @@ private const val CI_CHANNEL = "github_ci_failures"
         private const val KNOWN_FOLLOWERS_KEY = "known_followers"
         // The commit each repository's failing CI was last notified for
         private const val FAILING_CI_KEY = "failing_ci"
+        // When the CI and the hourly checks were last done
+        private const val CI_CHECKED_KEY = "ci_checked_at"
+        private const val HOURLY_CHECKED_KEY = "hourly_checked_at"
+
+        // The CI fetched by the overview widget this recently isn't asked again
+        private val CI_SHARED_FOR_MS = TimeUnit.MINUTES.toMillis(14)
+        private val HOURLY_MS = TimeUnit.MINUTES.toMillis(55)
 
         // Followers are compared as a list, read 100 at a time up to this many
         private const val MAX_FOLLOWER_PAGES = 10
-
-        private val GREEN = Color.parseColor("#238636")
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<GitHubNotificationsWorker>(15, TimeUnit.MINUTES)
@@ -117,9 +124,9 @@ private const val CI_CHANNEL = "github_ci_failures"
         fun reset(context: Context, category: String) {
             val keys = when (category) {
                 "inbox" -> listOf(LAST_SEEN_KEY, LAST_MODIFIED_KEY)
-                "stars" -> listOf(LAST_STAR_KEY)
-                "forks" -> listOf(LAST_FORK_KEY)
-                "followers" -> listOf(KNOWN_FOLLOWERS_KEY)
+                "stars" -> listOf(LAST_STAR_KEY, HOURLY_CHECKED_KEY)
+                "forks" -> listOf(LAST_FORK_KEY, HOURLY_CHECKED_KEY)
+                "followers" -> listOf(KNOWN_FOLLOWERS_KEY, HOURLY_CHECKED_KEY)
                 "ci" -> listOf(FAILING_CI_KEY)
                 else -> emptyList()
             }
@@ -132,7 +139,7 @@ private const val CI_CHANNEL = "github_ci_failures"
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        private fun ensureChannels(context: Context) {
+        fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(NotificationManager::class.java)
             listOf(
@@ -149,6 +156,46 @@ private const val CI_CHANNEL = "github_ci_failures"
             }
         }
 
+        /**
+         * Notifies the CI failures in [repos], the user's 30 most recently pushed
+         * repositories, fetched by the overview widget with the fields CI_PART asks
+         * for: the next check then doesn't ask for them again.
+         */
+        fun reportCi(context: Context, repos: JSONArray) {
+            val prefs = context.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(CI_ENABLED_KEY, false)) return
+            val state = context.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+            ensureChannels(context)
+            val notifier = GitHubNotifier(context)
+            handleCi(repos, state, notifier)
+            notifier.postSummary()
+        }
+
+        private fun handleCi(repos: JSONArray, state: SharedPreferences, notifier: GitHubNotifier) {
+            val failing = JSONObject()
+            val known = state.getString(FAILING_CI_KEY, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+            for (repo in (0 until repos.length()).mapNotNull { repos.optJSONObject(it) }) {
+                if (repo.optBoolean("isArchived")) continue
+                val ci = GitHubApi.defaultBranchCi(repo)?.takeIf { it.failing } ?: continue
+                val name = repo.optString("nameWithOwner")
+                failing.put(name, ci.commit)
+                // The first check only records where things stand
+                if (known == null || known.optString(name) == ci.commit) continue
+                notifier.notify(
+                    id = "ci:$name".hashCode(),
+                    channel = CI_CHANNEL,
+                    title = "CI failing on $name",
+                    text = ci.failedCheck?.let { "$it failed on ${ci.branch}" } ?: "The CI failed on ${ci.branch}",
+                    url = ci.failedUrl ?: "${repo.optString("url")}/actions"
+                )
+            }
+            state.edit()
+                .putString(FAILING_CI_KEY, failing.toString())
+                .putLong(CI_CHECKED_KEY, System.currentTimeMillis())
+                .apply()
+        }
+
         /** The current time in GitHub's timestamp format, which sorts as text. */
         private fun nowIso(): String =
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
@@ -156,8 +203,10 @@ private const val CI_CHANNEL = "github_ci_failures"
                 .format(Date())
     }
 
-    private val manager by lazy { NotificationManagerCompat.from(applicationContext) }
-    private var posted = 0
+    private val notifier by lazy { GitHubNotifier(applicationContext) }
+
+    private fun notify(id: Int, channel: String, title: String, text: String, url: String, subText: String? = null) =
+        notifier.notify(id, channel, title, text, url, subText)
 
     override fun doWork(): Result {
         val flutterPrefs = applicationContext.getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
@@ -175,57 +224,78 @@ private const val CI_CHANNEL = "github_ci_failures"
 
         var retry = false
         if (inbox) retry = !checkInbox(token, state)
-        if (stars || forks) retry = !checkRepoActivity(token, state, stars, forks) || retry
-        if (followers) retry = !checkFollowers(token, state) || retry
-        if (ci) retry = !checkCi(token, state) || retry
 
-        if (posted > 0) postSummary()
+        // The CI, unless the overview widget just fetched it; stars, forks and
+        // followers once an hour: all of it in one query
+        val now = System.currentTimeMillis()
+        val askCi = ci && now - state.getLong(CI_CHECKED_KEY, 0) >= CI_SHARED_FOR_MS
+        val hourly = now - state.getLong(HOURLY_CHECKED_KEY, 0) >= HOURLY_MS
+        val askActivity = (stars || forks) && hourly
+        val askFollowers = followers && hourly
+        if (askCi || askActivity || askFollowers) {
+            retry = !checkGraphql(token, state, askCi, askActivity, stars, forks, askFollowers) || retry
+        }
+
+        notifier.postSummary()
         return if (retry) Result.retry() else Result.success()
+    }
+
+    // ---- The GraphQL checks, in one query ----------------------------------
+
+    /** Returns false when the checks should be retried later. */
+    private fun checkGraphql(
+        token: String,
+        state: SharedPreferences,
+        ci: Boolean,
+        activity: Boolean,
+        stars: Boolean,
+        forks: Boolean,
+        followers: Boolean
+    ): Boolean {
+        val parts = listOfNotNull(
+            CI_PART.takeIf { ci },
+            ACTIVITY_PART.takeIf { activity },
+            FOLLOWERS_PART.takeIf { followers }
+        )
+        val query = "query {\n  viewer {\n    login\n" + parts.joinToString("\n") + "\n  }\n}"
+        val viewer = when (val result = GitHubApi.graphql(token, query)) {
+            is GitHubApi.Result.Ok -> result.value.optJSONObject("viewer") ?: return true
+            is GitHubApi.Result.Refused -> {
+                Log.w(TAG, "GitHub refused the checks: ${result.reason}")
+                return true
+            }
+            is GitHubApi.Result.Failed -> {
+                Log.w(TAG, "The checks failed (${result.reason}), retrying later")
+                return false
+            }
+        }
+        if (ci) handleCi(viewer.optJSONObject("ciRepos")?.optJSONArray("nodes") ?: JSONArray(), state, notifier)
+        if (activity) handleRepoActivity(viewer, state, stars, forks)
+        var complete = true
+        if (followers) complete = checkFollowers(token, state, viewer)
+        if (activity || followers) state.edit().putLong(HOURLY_CHECKED_KEY, System.currentTimeMillis()).apply()
+        return complete
     }
 
     // ---- Notification inbox ------------------------------------------------
 
     /** Returns false when the check should be retried later. */
-    private fun checkInbox(token: String, state: SharedPreferences): Boolean {
-        val connection = (URL("https://api.github.com/notifications?per_page=50")
-            .openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 15_000
-            setRequestProperty("Authorization", "Bearer $token")
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            // A 304 answer doesn't count against the rate limit
-            state.getString(LAST_MODIFIED_KEY, null)?.let { setRequestProperty("If-Modified-Since", it) }
-        }
-
-        return try {
-            when (val code = connection.responseCode) {
-                HttpURLConnection.HTTP_NOT_MODIFIED -> true
-                HttpURLConnection.HTTP_OK -> {
-                    val body = connection.inputStream.bufferedReader().use { it.readText() }
-                    handleThreads(JSONArray(body), state)
-                    connection.getHeaderField("Last-Modified")?.let {
-                        state.edit().putString(LAST_MODIFIED_KEY, it).apply()
-                    }
-                    true
-                }
-                // Bad token or missing "notifications" scope: retrying won't help
-                401, 403, 404 -> {
-                    Log.w(TAG, "GitHub refused the inbox request ($code), check the token's scopes")
-                    true
-                }
-                else -> {
-                    Log.w(TAG, "GitHub answered $code for the inbox, retrying later")
-                    false
-                }
+    private fun checkInbox(token: String, state: SharedPreferences): Boolean =
+        when (val result = GitHubApi.inbox(applicationContext, token)) {
+            is GitHubApi.Result.Ok -> {
+                handleThreads(result.value, state)
+                true
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Checking the GitHub inbox failed", e)
-            false
-        } finally {
-            connection.disconnect()
+            // Bad token or missing "notifications" scope: retrying won't help
+            is GitHubApi.Result.Refused -> {
+                Log.w(TAG, "GitHub refused the inbox request (${result.reason}), check the token's scopes")
+                true
+            }
+            is GitHubApi.Result.Failed -> {
+                Log.w(TAG, "Checking the GitHub inbox failed (${result.reason}), retrying later")
+                false
+            }
         }
-    }
 
     private fun handleThreads(threads: JSONArray, state: SharedPreferences) {
         val lastSeen = state.getString(LAST_SEEN_KEY, null)
@@ -305,51 +375,6 @@ private const val CI_CHANNEL = "github_ci_failures"
         val url: String
     )
 
-    /** Returns false when the check should be retried later. */
-    private fun checkRepoActivity(
-        token: String,
-        state: SharedPreferences,
-        stars: Boolean,
-        forks: Boolean
-    ): Boolean {
-        // The 100 repositories pushed to most recently; per repository, the latest
-        // 10 stars and forks, which is plenty for a check every 15 minutes
-        val query = """
-            query {
-              viewer {
-                login
-                repositories(first: 100, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
-                  nodes {
-                    nameWithOwner
-                    url
-                    stargazers(last: 10, orderBy: {field: STARRED_AT, direction: ASC}) {
-                      edges { starredAt node { login url } }
-                    }
-                    forks(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
-                      nodes { createdAt url owner { login } }
-                    }
-                  }
-                }
-              }
-            }
-        """.trimIndent()
-
-        return when (val result = GitHubApi.graphql(token, query)) {
-            is GitHubApi.Result.Ok -> {
-                result.value.optJSONObject("viewer")?.let { handleRepoActivity(it, state, stars, forks) }
-                true
-            }
-            is GitHubApi.Result.Refused -> {
-                Log.w(TAG, "GitHub refused the stars and forks request: ${result.reason}")
-                true
-            }
-            is GitHubApi.Result.Failed -> {
-                Log.w(TAG, "Checking stars and forks failed (${result.reason}), retrying later")
-                false
-            }
-        }
-    }
-
     private fun handleRepoActivity(
         viewer: JSONObject,
         state: SharedPreferences,
@@ -360,7 +385,7 @@ private const val CI_CHANNEL = "github_ci_failures"
         val starEvents = mutableListOf<RepoEvent>()
         val forkEvents = mutableListOf<RepoEvent>()
 
-        val repos = viewer.optJSONObject("repositories")?.optJSONArray("nodes") ?: JSONArray()
+        val repos = viewer.optJSONObject("activityRepos")?.optJSONArray("nodes") ?: JSONArray()
         for (i in 0 until repos.length()) {
             val repo = repos.getJSONObject(i)
             val name = repo.optString("nameWithOwner")
@@ -454,7 +479,7 @@ private const val CI_CHANNEL = "github_ci_failures"
      * GitHub doesn't say when someone followed, so the followers are compared with
      * the list from the last check. Returns false when the check should be retried.
      */
-    private fun checkFollowers(token: String, state: SharedPreferences): Boolean {
+    private fun checkFollowers(token: String, state: SharedPreferences, firstPage: JSONObject): Boolean {
         val query = """
             query(${'$'}after: String) {
               viewer {
@@ -473,7 +498,10 @@ private const val CI_CHANNEL = "github_ci_failures"
         var viewerLogin = ""
         for (page in 0 until MAX_FOLLOWER_PAGES) {
             val variables = JSONObject().put("after", after ?: JSONObject.NULL)
-            when (val result = GitHubApi.graphql(token, query, variables)) {
+            // The first page came with the other checks
+            val result = if (page == 0) GitHubApi.Result.Ok(JSONObject().put("viewer", firstPage))
+                         else GitHubApi.graphql(token, query, variables)
+            when (result) {
                 is GitHubApi.Result.Ok -> {
                     val viewer = result.value.optJSONObject("viewer") ?: return true
                     viewerLogin = viewer.optString("login")
@@ -542,25 +570,23 @@ private const val CI_CHANNEL = "github_ci_failures"
 
     // ---- CI of the user's repositories -------------------------------------
 
-    private val CI_QUERY = """
-        query {
-          viewer {
-            repositories(first: 30, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
-              nodes {
-                nameWithOwner url isArchived
-                defaultBranchRef {
-                  name
-                  target {
-                    ... on Commit {
-                      oid
-                      statusCheckRollup {
-                        state
-                        contexts(first: 30) {
-                          nodes {
-                            ... on CheckRun { name conclusion permalink }
-                            ... on StatusContext { context state targetUrl }
-                          }
-                        }
+    // The parts of the checks' query, each asked when it is due
+
+    private val CI_PART = """
+        ciRepos: repositories(first: 30, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
+          nodes {
+            nameWithOwner url isArchived
+            defaultBranchRef {
+              name
+              target {
+                ... on Commit {
+                  oid
+                  statusCheckRollup {
+                    state
+                    contexts(first: 30) {
+                      nodes {
+                        ... on CheckRun { name conclusion permalink }
+                        ... on StatusContext { context state targetUrl }
                       }
                     }
                   }
@@ -571,47 +597,51 @@ private const val CI_CHANNEL = "github_ci_failures"
         }
     """.trimIndent()
 
-    /**
-     * Notifies once per commit when the CI fails on the default branch of one of
-     * the user's 30 most recently pushed repositories. Returns false to retry later.
-     */
-    private fun checkCi(token: String, state: SharedPreferences): Boolean {
-        val data = when (val result = GitHubApi.graphql(token, CI_QUERY)) {
-            is GitHubApi.Result.Ok -> result.value
-            is GitHubApi.Result.Refused -> {
-                Log.w(TAG, "GitHub refused the CI check: ${result.reason}")
-                return true
+    // The 100 repositories pushed to most recently; per repository, the latest
+    // 10 stars and forks, which is plenty for a check every hour
+    private val ACTIVITY_PART = """
+        activityRepos: repositories(first: 100, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
+          nodes {
+            nameWithOwner
+            url
+            stargazers(last: 10, orderBy: {field: STARRED_AT, direction: ASC}) {
+              edges { starredAt node { login url } }
             }
-            is GitHubApi.Result.Failed -> return false
+            forks(first: 10, orderBy: {field: CREATED_AT, direction: DESC}) {
+              nodes { createdAt url owner { login } }
+            }
+          }
         }
-        val repos = data.optJSONObject("viewer")?.optJSONObject("repositories")?.optJSONArray("nodes") ?: JSONArray()
-        val failing = JSONObject()
-        val known = state.getString(FAILING_CI_KEY, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+    """.trimIndent()
 
-        for (repo in (0 until repos.length()).mapNotNull { repos.optJSONObject(it) }) {
-            if (repo.optBoolean("isArchived")) continue
-            val ci = GitHubApi.defaultBranchCi(repo)?.takeIf { it.failing } ?: continue
-            val name = repo.optString("nameWithOwner")
-            failing.put(name, ci.commit)
-            // The first check only records where things stand
-            if (known == null || known.optString(name) == ci.commit) continue
-            notify(
-                id = "ci:$name".hashCode(),
-                channel = CI_CHANNEL,
-                title = "CI failing on $name",
-                text = ci.failedCheck?.let { "$it failed on ${ci.branch}" } ?: "The CI failed on ${ci.branch}",
-                url = ci.failedUrl ?: "${repo.optString("url")}/actions"
-            )
+    private val FOLLOWERS_PART = """
+        followers(first: 100) {
+          pageInfo { hasNextPage endCursor }
+          nodes { login name url }
         }
-        state.edit().putString(FAILING_CI_KEY, failing.toString()).apply()
-        return true
+    """.trimIndent()
+}
+
+/**
+ * Posts the GitHub notifications, grouped, and the summary that groups them once
+ * some were posted.
+ */
+class GitHubNotifier(private val context: Context) {
+    companion object {
+        private const val TAG = "GitHubNotifier"
+        private const val INBOX_CHANNEL = "github_notifications"
+        private const val GROUP_KEY = "com.github.contributions.GITHUB_NOTIFICATIONS"
+        private const val SUMMARY_ID = 0x6E07
+        private val GREEN = Color.parseColor("#238636")
     }
 
-    // ---- Posting -----------------------------------------------------------
+    private val manager = NotificationManagerCompat.from(context)
+    private var posted = 0
+
 
     // Permission is checked through areNotificationsEnabled() and notify() is guarded
     @SuppressLint("MissingPermission")
-    private fun notify(
+    fun notify(
         id: Int,
         channel: String,
         title: String,
@@ -622,12 +652,12 @@ private const val CI_CHANNEL = "github_ci_failures"
         if (!manager.areNotificationsEnabled()) return
 
         val pendingIntent = PendingIntent.getActivity(
-            applicationContext,
+            context,
             id,
-            OpenLinkActivity.viewIntent(applicationContext, Uri.parse(url)),
+            OpenLinkActivity.viewIntent(context, Uri.parse(url)),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = NotificationCompat.Builder(applicationContext, channel)
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(GREEN)
             .setContentTitle(title)
@@ -648,15 +678,16 @@ private const val CI_CHANNEL = "github_ci_failures"
         }
     }
 
+    /** Groups what was posted since this notifier was made, if anything was. */
     @SuppressLint("MissingPermission")
-    private fun postSummary() {
-        if (!manager.areNotificationsEnabled()) return
+    fun postSummary() {
+        if (posted == 0 || !manager.areNotificationsEnabled()) return
         val pendingIntent = PendingIntent.getActivity(
-            applicationContext, SUMMARY_ID,
-            OpenLinkActivity.viewIntent(applicationContext, Uri.parse("https://github.com/notifications")),
+            context, SUMMARY_ID,
+            OpenLinkActivity.viewIntent(context, Uri.parse("https://github.com/notifications")),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val summary = NotificationCompat.Builder(applicationContext, INBOX_CHANNEL)
+        val summary = NotificationCompat.Builder(context, INBOX_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(GREEN)
             .setContentTitle("GitHub")

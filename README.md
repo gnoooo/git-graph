@@ -14,7 +14,7 @@ This fork rounds the widget's cells like GitHub's own graph, stops the bottom ro
 - Your real contribution data, fetched from GitHub's GraphQL API
 - Rounded cells, proportioned like the ones on your GitHub profile
 - Resizable: a wider widget shows more weeks, a taller one gets bigger cells
-- Hourly updates, and a tap opens the app
+- Updated by the auto refresh (see below), and a tap opens the app
 
 **Overview widget**
 
@@ -24,7 +24,7 @@ to it: the page slides in from the side of that tab, and its list scrolls:
 - **Incoming**: pull requests others opened on your repositories, and review requests
 - **PRs**: your open pull requests, with their CI and review state, and whether they conflict
 - **Issues**: assigned to you, and open on your repositories
-- **Notifs**: your unread notifications, when the token has the `notifications` scope
+- **Notifs**: your unread notifications, when the token has the `notifications` scope; the ✓ at the end of a row marks it read
 - **Repos**: your repositories, most recently pushed first, with stars, open PRs and issues, and whether the CI passed on the default branch (a failing one opens on the check that failed); off by default
 - **Graph**: your contribution graph, off by default since the classic widget shows it
 
@@ -39,8 +39,11 @@ they were last updated, or in red why the last refresh failed, keeping the last 
 - Current and longest streak
 - Tap any cell for its date and contribution count
 - Year-over-year comparison and a breakdown of your contribution activity
-- Daily reminders, with the evening one skipped once you have contributed
-- GitHub notifications on your phone, checked about every 15 minutes, each kind turned on separately:
+- Daily reminders, at 7 AM and 11 PM. When the evening one comes, it asks GitHub
+  whether you have contributed today, and only shows up if you haven't
+- GitHub notifications on your phone, each kind turned on separately. The inbox and the
+  CI are checked about every 15 minutes, stars, forks and followers every hour, in a
+  single request; what the overview widget just fetched isn't asked again:
   - your GitHub inbox: issues, pull requests, mentions, review requests and CI results
   - new stars and forks on your repositories, which the inbox doesn't report
   - new followers
@@ -182,8 +185,10 @@ flutter build apk --release --android-skip-build-dependency-validation
 <details>
 <summary><b>The widget shows an old theme or old data</b></summary>
 
-Widgets update hourly. Tap **Update Widget Now** in the app to refresh it
-immediately.
+Widgets update with the auto refresh, set in the app's **Auto Refresh** card, and
+only while the phone is unlocked. With battery saver on, Android holds the refresh
+back until the phone charges, unless you tapped **Allow** in that card. Tap
+**Update Widget Now** in the app to refresh it immediately.
 </details>
 
 <details>

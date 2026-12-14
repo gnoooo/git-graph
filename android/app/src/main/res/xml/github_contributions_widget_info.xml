@@ -6,7 +6,7 @@
     android:minResizeHeight="40dp"
     android:targetCellWidth="3"
     android:targetCellHeight="1"
-    android:updatePeriodMillis="3600000"
+    android:updatePeriodMillis="0"
     android:initialLayout="@layout/github_contributions_widget"
     android:previewImage="@drawable/widget_preview"
     android:resizeMode="horizontal|vertical"

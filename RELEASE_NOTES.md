@@ -1,5 +1,31 @@
 # Release Notes
 
+## Unreleased (this fork)
+
+### Widgets
+- Rounded cells, a compact size for short widgets, and the Material You theme
+- An overview widget in tabs: incoming pull requests, your pull requests, issues,
+  notifications, repositories with their CI, and the graph
+- Notifications marked read from the widget, with the ✓ at the end of their row
+- Links open in the GitHub app made for the phone when it is installed
+
+### Background work
+- A configurable auto refresh, which fetches nothing while the phone sleeps or is
+  locked, and catches up once it is unlocked
+- An offer to exempt the app from battery saver, which otherwise stops all of it
+- GitHub notifications for the inbox, stars, forks, followers and failing CI, in
+  one request, the slow-moving ones once an hour
+- The evening reminder asks GitHub at 11 PM whether you contributed today
+
+### Fixes
+- The longest streak lost a day when it ran through the spring clock change
+- The evening reminder showed up after a contribution made without opening the app,
+  and stopped coming on the days after the app had seen one
+
+### Security
+- The GitHub token is kept encrypted with an Android Keystore key
+
+
 ## v1.0.0 - Initial Release
 
 ### Features

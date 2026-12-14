@@ -80,8 +80,6 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
   Future<void> _reorder(int oldIndex, int newIndex) async {
     HapticFeedback.lightImpact();
     setState(() {
-      // The list reports the index before removing the moved tab
-      if (newIndex > oldIndex) newIndex--;
       _order.insert(newIndex, _order.removeAt(oldIndex));
     });
     final prefs = await SharedPreferences.getInstance();
@@ -139,7 +137,7 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
                   // The page scrolls, not this list
                   physics: const NeverScrollableScrollPhysics(),
                   buildDefaultDragHandles: false,
-                  onReorder: _reorder,
+                  onReorderItem: _reorder,
                   // The dragged row keeps the card's look
                   proxyDecorator: (child, index, animation) => Material(
                     color: const Color(0xFF30363d),
@@ -197,7 +195,7 @@ class _OverviewWidgetSettingsCardState extends State<OverviewWidgetSettingsCard>
         Switch(
           value: enabled,
           onChanged: (value) => _toggle(tab, value),
-          activeColor: const Color(0xFF238636),
+          activeThumbColor: const Color(0xFF238636),
           activeTrackColor: const Color(0xFF238636).withValues(alpha: 0.5),
         ),
       ],

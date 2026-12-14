@@ -553,6 +553,21 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(DATA_KEY, null)
                 ?.let { runCatching { JSONObject(it) }.getOrNull() }
 
+        /** Takes a notification marked read off the Notifs tab, without waiting for a refresh. */
+        fun removeNotification(context: Context, threadId: String) {
+            val data = load(context) ?: return
+            val notifications = section(data, "notifications") ?: return
+            val items = notifications.optJSONArray("items") ?: return
+            val kept = JSONArray()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                if (item.optString("threadId") != threadId) kept.put(item)
+            }
+            notifications.put("items", kept)
+            save(context, data)
+            OverviewWidget.updateAll(context)
+        }
+
         private fun save(context: Context, data: JSONObject) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(DATA_KEY, data.toString())
@@ -583,7 +598,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
                 }
                 repositories(first: 30, ownerAffiliations: OWNER, orderBy: {field: PUSHED_AT, direction: DESC}) {
                   nodes {
-                    name url pushedAt isArchived isPrivate isFork stargazerCount
+                    name nameWithOwner url pushedAt isArchived isPrivate isFork stargazerCount
                     primaryLanguage { name color }
                     defaultBranchRef {
                       name
@@ -646,6 +661,11 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
 
                 addSection(sections, "issues", issueItems(result.value, viewer, login))
                 addSection(sections, "repos", repositoryItems(viewer))
+
+                // The CI notifications look at the same repositories: they take them
+                // from here rather than asking GitHub again
+                viewer.optJSONObject("repositories")?.optJSONArray("nodes")
+                    ?.let { GitHubNotificationsWorker.reportCi(applicationContext, it) }
             }
 
             is GitHubApi.Result.Refused -> {
@@ -667,22 +687,16 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         }
 
         // Needs the "notifications" scope; without it the section is simply left out.
-        // Asked only if it changed since the last refresh: GitHub doesn't count the
-        // "not modified" answer against the rate limit
+        // Shared with the notifications check: an inbox it read within the minute
+        // isn't asked again, and an unchanged one costs nothing against the rate limit
         val previous = load(applicationContext)
-        val previousNotifications = section(previous, "notifications")
-        val since = previous?.optString("notificationsModified")?.ifEmpty { null }
-            ?.takeIf { previousNotifications != null }
-        when (val result = GitHubApi.unreadNotifications(token, MAX_ITEMS, since)) {
+        when (val result = GitHubApi.inbox(applicationContext, token)) {
             is GitHubApi.Result.Ok -> {
-                val page = result.value
-                if (page.threads == null) {
-                    sections.put(previousNotifications)
-                } else {
-                    val items = (0 until page.threads.length()).map { notificationItem(page.threads.getJSONObject(it)) }
-                    addSection(sections, "notifications", items)
-                }
-                page.lastModified?.let { data.put("notificationsModified", it) }
+                val threads = result.value
+                val items = (0 until threads.length()).mapNotNull { threads.optJSONObject(it) }
+                    .filter { it.optBoolean("unread", true) }
+                    .map { notificationItem(it) }
+                addSection(sections, "notifications", items)
             }
 
             else -> Log.d(TAG, "Notifications left out: $result")
@@ -895,6 +909,7 @@ class OverviewWorker(context: Context, params: WorkerParameters) : Worker(contex
         }
         val detail = listOfNotNull(repo, age(thread.optString("updated_at"))).joinToString(" · ")
         return item(subject.optString("title"), detail, reason, color, GitHubApi.threadWebUrl(thread))
+            .put("threadId", thread.optString("id"))
     }
 
     /** "5m", "3h", "2d" since a GitHub timestamp, or null if it can't be read. */
@@ -945,6 +960,19 @@ class OverviewListService : RemoteViewsService() {
                 R.id.item_row,
                 Intent().setData(Uri.parse(row.optString("link").ifEmpty { row.optString("url") }))
             )
+            // Notifications get a button that marks them read
+            val threadId = row.optString("threadId")
+            if (threadId.isEmpty()) {
+                views.setViewVisibility(R.id.item_done, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.item_done, View.VISIBLE)
+                views.setOnClickFillInIntent(
+                    R.id.item_done,
+                    Intent()
+                        .setData(Uri.parse("https://github.com/notifications"))
+                        .putExtra(OpenLinkActivity.EXTRA_MARK_READ, threadId)
+                )
+            }
             return views
         }
 

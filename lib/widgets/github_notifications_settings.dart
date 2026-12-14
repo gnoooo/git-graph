@@ -123,7 +123,7 @@ class _GitHubNotificationsCardState extends State<GitHubNotificationsCard> {
             value: enabled,
             // One change at a time
             onChanged: _busy == null ? (value) => _toggle(category, value) : null,
-            activeColor: const Color(0xFF238636),
+            activeThumbColor: const Color(0xFF238636),
             activeTrackColor: const Color(0xFF238636).withValues(alpha: 0.5),
           ),
       ],

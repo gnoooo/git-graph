@@ -77,7 +77,7 @@ class _ConnectivityBannerState extends State<ConnectivityBanner>
               color: const Color(0xFFf85149),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.2),
+                  color: Colors.black.withValues(alpha: 0.2),
                   blurRadius: 4,
                   offset: const Offset(0, 2),
                 ),
@@ -106,7 +106,7 @@ class _ConnectivityBannerState extends State<ConnectivityBanner>
                   Text(
                     'Showing cached data',
                     style: TextStyle(
-                      color: Colors.white.withOpacity(0.8),
+                      color: Colors.white.withValues(alpha: 0.8),
                       fontSize: 12,
                     ),
                   ),

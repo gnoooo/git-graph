@@ -315,7 +315,7 @@ class _ContributionGraphState extends State<ContributionGraph> {
       height: 15,
       child: Row(
         children: [
-          if (widget.showDayLabels) SizedBox(width: 28),
+          if (widget.showDayLabels) const SizedBox(width: 28),
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -454,7 +454,7 @@ class _ContributionGraphState extends State<ContributionGraph> {
             boxShadow: isSelected
                 ? [
                     BoxShadow(
-                      color: color.withOpacity(0.6),
+                      color: color.withValues(alpha: 0.6),
                       blurRadius: 4,
                       spreadRadius: 1,
                     ),

@@ -107,7 +107,7 @@ class _ReminderSettingsCardState extends State<ReminderSettingsCard> {
                   Switch(
                     value: _isEnabled,
                     onChanged: _toggleReminder,
-                    activeColor: const Color(0xFF238636),
+                    activeThumbColor: const Color(0xFF238636),
                     activeTrackColor: const Color(0xFF238636).withValues(alpha: 0.5),
                   ),
               ],

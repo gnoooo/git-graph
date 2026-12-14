@@ -5,7 +5,6 @@ import '../models/contribution.dart';
 import '../models/activity_summary.dart';
 import '../services/github_service.dart';
 import '../services/widget_service.dart';
-import '../services/notification_service.dart';
 import '../services/github_notifications_service.dart';
 import '../widgets/contribution_graph.dart';
 import '../widgets/shimmer_skeleton.dart';
@@ -31,7 +30,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   
   bool _isLoading = false;
   bool _isConfigured = false;
-  bool _isInitialLoad = true;
   bool _obscureToken = true;
   String? _errorMessage;
   ContributionData? _contributionData;
@@ -132,7 +130,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (cachedData != null) {
           setState(() {
             _contributionData = cachedData;
-            _isInitialLoad = false;
           });
         }
         
@@ -144,7 +141,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } finally {
       setState(() {
         _isLoading = false;
-        _isInitialLoad = false;
       });
     }
   }
@@ -168,10 +164,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
       // Update the widget with what was just fetched
       await WidgetService.updateWidgetWith(data);
-      
-      // Update evening notification based on today's contributions
-      // If user has already contributed today, cancel the evening reminder
-      await NotificationService.updateEveningNotificationBasedOnContributions();
       
       _fetchYearlyContributions();
       _fetchActivitySummary();
@@ -760,7 +752,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           boxShadow: isSelected
               ? [
                   BoxShadow(
-                    color: color.withOpacity(0.5),
+                    color: color.withValues(alpha: 0.5),
                     blurRadius: 8,
                     spreadRadius: 2,
                   ),

@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest.dart' as tz;
 import 'package:flutter_timezone/flutter_timezone.dart';
-import '../services/github_service.dart';
 
 class NotificationService {
   static final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
+
+  static const MethodChannel _reminders = MethodChannel('gitgraph/reminders');
 
   static const String _reminderEnabledKey = 'reminder_enabled';
   static const int _morningReminderId = 1;
@@ -17,8 +19,6 @@ class NotificationService {
   // Fixed notification times
   static const int _morningHour = 7;
   static const int _morningMinute = 0;
-  static const int _eveningHour = 23; // 11 PM
-  static const int _eveningMinute = 0;
 
   /// Initialize the notification service
   static Future<void> initialize() async {
@@ -153,120 +153,10 @@ class NotificationService {
     );
   }
 
-  /// Schedule evening reminder at 11:00 PM with urgent message
-  /// This notification will only be shown if the user has NOT contributed today
+  /// Sets the evening reminder at 11:00 PM. It is native: when it comes, it asks
+  /// GitHub whether you have contributed today, and only shows up if you haven't.
   static Future<void> _scheduleEveningReminder() async {
-    // Skip scheduling if the user has already contributed today
-    final hasContributed = await GitHubService.hasContributedToday();
-    if (hasContributed) {
-      debugPrint('Evening reminder not scheduled - user already contributed today');
-      return;
-    }
-
-    const androidDetails = AndroidNotificationDetails(
-      'evening_reminder',
-      'Evening Contribution Reminder',
-      channelDescription: 'Evening reminder before midnight to maintain your streak',
-      importance: Importance.high,
-      priority: Priority.high,
-      icon: '@drawable/ic_notification',
-      largeIcon: DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
-      color: Color(0xFFf85149), // Red color for urgency
-      enableVibration: true,
-      playSound: true,
-    );
-
-    const iosDetails = DarwinNotificationDetails(
-      presentAlert: true,
-      presentBadge: true,
-      presentSound: true,
-    );
-
-    const notificationDetails = NotificationDetails(
-      android: androidDetails,
-      iOS: iosDetails,
-    );
-
-    final scheduledDate = _getNextScheduledTime(_eveningHour, _eveningMinute);
-    final message = _getRandomEveningMessage();
-
-    await _notifications.zonedSchedule(
-      _eveningReminderId,
-      'Time is Running Out',
-      message,
-      scheduledDate,
-      notificationDetails,
-      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-      uiLocalNotificationDateInterpretation:
-          UILocalNotificationDateInterpretation.absoluteTime,
-      matchDateTimeComponents: DateTimeComponents.time,
-      payload: 'evening_reminder',
-    );
-  }
-
-  /// Cancel tonight's evening reminder if the user has already contributed today.
-  /// Call this after refreshing contribution data.
-  static Future<void> cancelEveningReminderIfContributed() async {
-    final enabled = await isReminderEnabled();
-    if (!enabled) return;
-    final hasContributed = await GitHubService.hasContributedToday();
-    if (hasContributed) {
-      await _notifications.cancel(_eveningReminderId);
-      debugPrint('Evening reminder cancelled - user has already contributed today');
-    }
-  }
-
-  /// Check if evening notification should be shown (only if no contributions today)
-  /// This method should be called at 11 PM to conditionally show the notification
-  static Future<void> checkAndShowEveningNotification() async {
-    final enabled = await isReminderEnabled();
-    if (!enabled) return;
-
-    // Check if user has contributed today
-    final hasContributed = await GitHubService.hasContributedToday();
-    
-    if (!hasContributed) {
-      // User hasn't contributed today, show the reminder
-      await showEveningReminderNow();
-      debugPrint('Evening reminder shown - no contributions today');
-    } else {
-      debugPrint('Evening reminder skipped - user has already contributed today');
-    }
-  }
-
-  /// Show evening reminder notification immediately
-  static Future<void> showEveningReminderNow() async {
-    const androidDetails = AndroidNotificationDetails(
-      'evening_reminder',
-      'Evening Contribution Reminder',
-      channelDescription: 'Evening reminder before midnight to maintain your streak',
-      importance: Importance.high,
-      priority: Priority.high,
-      icon: '@drawable/ic_notification',
-      largeIcon: DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
-      color: Color(0xFFf85149),
-      enableVibration: true,
-      playSound: true,
-    );
-
-    const iosDetails = DarwinNotificationDetails(
-      presentAlert: true,
-      presentBadge: true,
-      presentSound: true,
-    );
-
-    const notificationDetails = NotificationDetails(
-      android: androidDetails,
-      iOS: iosDetails,
-    );
-
-    await _notifications.show(
-      _eveningReminderId,
-      'Time is Running Out',
-      _getRandomEveningMessage(),
-      notificationDetails,
-      payload: 'evening_reminder',
-    );
+    await _reminders.invokeMethod('scheduleEvening');
   }
 
   /// Get the next occurrence of the scheduled time
@@ -292,7 +182,9 @@ class NotificationService {
   /// Cancel all reminders
   static Future<void> cancelAllReminders() async {
     await _notifications.cancel(_morningReminderId);
+    // An evening reminder the app set before it became native
     await _notifications.cancel(_eveningReminderId);
+    await _reminders.invokeMethod('cancelEvening');
     debugPrint('All daily reminders cancelled');
   }
 
@@ -406,32 +298,4 @@ class NotificationService {
     }
   }
 
-  /// Update evening notification based on today's contribution status
-  /// Call this method when contribution data is refreshed
-  static Future<void> updateEveningNotificationBasedOnContributions() async {
-    final enabled = await isReminderEnabled();
-    if (!enabled) return;
-
-    try {
-      final hasContributed = await GitHubService.hasContributedToday();
-      
-      if (hasContributed) {
-        // User has already contributed today, cancel the evening reminder
-        await _notifications.cancel(_eveningReminderId);
-        debugPrint('Evening notification cancelled - user has already contributed today');
-      } else {
-        // User hasn't contributed, make sure evening reminder is scheduled
-        await _scheduleEveningReminder();
-        debugPrint('Evening notification scheduled - user has not contributed today');
-      }
-    } catch (e) {
-      debugPrint('Error updating evening notification: $e');
-    }
-  }
-
-  /// Cancel only the evening reminder
-  static Future<void> cancelEveningReminder() async {
-    await _notifications.cancel(_eveningReminderId);
-    debugPrint('Evening reminder cancelled');
-  }
 }

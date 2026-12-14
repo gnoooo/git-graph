@@ -1,5 +1,6 @@
 package com.github.contributions.github_contributions_widget
 
+import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,7 +21,6 @@ object GitHubApi {
         data class Failed(val reason: String) : Result<Nothing>()
     }
 
-    /** Runs a GraphQL query and returns its "data" object. */
     /**
      * The CI of a repository's default branch, read from a query that asks, on
      * the repository, for:
@@ -96,38 +96,53 @@ object GitHubApi {
         }
     }
 
-    /** One answer to [unreadNotifications]. */
-    class NotificationsPage(
-        // Null when nothing changed since the time given
-        val threads: JSONArray?,
-        // To give back next time, to learn whether anything changed
-        val lastModified: String?
-    )
+    // The inbox as last read, shared by the overview widget and the notifications
+    // check, so that neither asks for what the other has just fetched
+    private const val CACHE_PREFS = "github_shared_cache"
+    private const val INBOX_KEY = "inbox"
+    private const val INBOX_MODIFIED_KEY = "inbox_modified"
+    private const val INBOX_AT_KEY = "inbox_at"
+    // GitHub asks not to poll the inbox more than once a minute (X-Poll-Interval)
+    private const val INBOX_FRESH_MS = 60_000L
+    private const val INBOX_PAGE = 50
 
     /**
-     * Lists the user's unread notification threads (needs the "notifications" scope).
-     * With [ifModifiedSince], from the last page, an unchanged inbox answers with no
-     * threads, which doesn't count against the rate limit.
+     * The user's unread notification threads, newest first (needs the "notifications"
+     * scope). Within a minute of the last read, gives that one back without asking;
+     * after that, asks GitHub only whether it changed since, an answer that doesn't
+     * count against the rate limit.
      */
-    fun unreadNotifications(token: String, perPage: Int = 50, ifModifiedSince: String? = null): Result<NotificationsPage> {
-        val connection = (URL("https://api.github.com/notifications?per_page=$perPage")
+    @Synchronized
+    fun inbox(context: Context, token: String): Result<JSONArray> {
+        val cache = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        val cached = cache.getString(INBOX_KEY, null)?.let { runCatching { JSONArray(it) }.getOrNull() }
+        if (cached != null && System.currentTimeMillis() - cache.getLong(INBOX_AT_KEY, 0) < INBOX_FRESH_MS) {
+            return Result.Ok(cached)
+        }
+        val connection = (URL("https://api.github.com/notifications?per_page=$INBOX_PAGE")
             .openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 15_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            ifModifiedSince?.let { setRequestProperty("If-Modified-Since", it) }
+            if (cached != null) cache.getString(INBOX_MODIFIED_KEY, null)?.let { setRequestProperty("If-Modified-Since", it) }
         }
         return try {
             when (val code = connection.responseCode) {
-                HttpURLConnection.HTTP_OK -> Result.Ok(
-                    NotificationsPage(
-                        JSONArray(connection.inputStream.bufferedReader().use { it.readText() }),
-                        connection.getHeaderField("Last-Modified")
-                    )
-                )
-                HttpURLConnection.HTTP_NOT_MODIFIED -> Result.Ok(NotificationsPage(null, ifModifiedSince))
+                HttpURLConnection.HTTP_OK -> {
+                    val body = connection.inputStream.bufferedReader().use { it.readText() }
+                    cache.edit()
+                        .putString(INBOX_KEY, body)
+                        .putString(INBOX_MODIFIED_KEY, connection.getHeaderField("Last-Modified"))
+                        .putLong(INBOX_AT_KEY, System.currentTimeMillis())
+                        .apply()
+                    Result.Ok(JSONArray(body))
+                }
+                HttpURLConnection.HTTP_NOT_MODIFIED -> {
+                    cache.edit().putLong(INBOX_AT_KEY, System.currentTimeMillis()).apply()
+                    Result.Ok(cached ?: JSONArray())
+                }
                 401, 403, 404 -> Result.Refused("HTTP $code")
                 else -> Result.Failed("HTTP $code")
             }
@@ -139,6 +154,47 @@ object GitHubApi {
         }
     }
 
+    /**
+     * Marks a notification thread as read on GitHub, and takes it out of the
+     * cached inbox.
+     */
+    fun markThreadRead(context: Context, token: String, threadId: String): Result<Unit> {
+        val connection = (URL("https://api.github.com/notifications/threads/$threadId")
+            .openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            requestMethod = "PATCH"
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
+        val result = try {
+            when (val code = connection.responseCode) {
+                205, 200, 204, 304 -> Result.Ok(Unit)
+                401, 403, 404 -> Result.Refused("HTTP $code")
+                else -> Result.Failed("HTTP $code")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Marking a notification read failed", e)
+            Result.Failed(e.toString())
+        } finally {
+            connection.disconnect()
+        }
+        if (result is Result.Ok) forgetThread(context, threadId)
+        return result
+    }
+
+    @Synchronized
+    private fun forgetThread(context: Context, threadId: String) {
+        val cache = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        val cached = cache.getString(INBOX_KEY, null)?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return
+        val kept = JSONArray()
+        for (i in 0 until cached.length()) {
+            val thread = cached.optJSONObject(i) ?: continue
+            if (thread.optString("id") != threadId) kept.put(thread)
+        }
+        cache.edit().putString(INBOX_KEY, kept.toString()).apply()
+    }
 
     /** Turns a notification thread's API link into the page a browser should open. */
     fun threadWebUrl(thread: JSONObject): String {

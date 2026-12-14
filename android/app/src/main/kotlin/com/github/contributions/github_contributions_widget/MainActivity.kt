@@ -64,6 +64,22 @@ class MainActivity: FlutterActivity() {
                 }
             }
 
+        // The evening reminder, which checks today's contributions natively when it comes
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gitgraph/reminders")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "scheduleEvening" -> {
+                        EveningReminder.schedule(this)
+                        result.success(null)
+                    }
+                    "cancelEvening" -> {
+                        EveningReminder.cancel(this)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
         // Whether Android's battery saver may hold back the background refreshes, and the request to exempt the app
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gitgraph/auto_refresh")
             .setMethodCallHandler { call, result ->
